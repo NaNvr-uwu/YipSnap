@@ -97,7 +97,7 @@ object Settings {
         "Light and blending" to listOf(
             Slider("room", "Room light", 0f, 2f, 1f), // three buttons, saved like the sliders: 0 is Off, 1 Simple, 2 Dynamic
             Slider("match", "Room light strength", 0f, 100f, 90f, short = "Strength"), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
-            Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
+            Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f), Slider("detail", "Fine detail", 0f, 100f, 100f), Slider("glow", "Glow", 0f, 100f, 100f),
             Slider("shadow", "Shadow on you", 0f, 100f, 45f), Slider("soft", "Soft edges", 0f, 100f, 50f)),
         "Live movement" to listOf(Slider("flow", "Quick to smooth", 0f, 100f, 40f)),
         // Each is also a ceiling: at 60 an expression never goes past 60% of what the avatar can do.
@@ -469,7 +469,7 @@ class Look {
     private var c: FloatArray? = null
     private var side = 0f
     val tint = FloatArray(3); val sun = FloatArray(3)
-    var soft = 0f; var shadow = 0f; var colour = 1f; var shade = 0f
+    var detail = 1f; var lit = 1f; var soft = 0f; var shadow = 0f; var colour = 1f; var shade = 0f
     /** Dynamic room light: how strongly it applies (0 is off), the light as Shine describes it, and the glow behind the head. */
     var dynamic = 0f; private set
     val shine = FloatArray(12); val glow = FloatArray(9)
@@ -493,7 +493,7 @@ class Look {
         val bright = Settings["bright"] / 100
         for (i in 0..2) tint[i] *= bright
         tint[0] *= 1 + k; tint[2] *= 1 - k
-        colour = Settings["colour"] / 100; shade = Settings["shade"] / 100
+        colour = Settings["colour"] / 100; shade = Settings["shade"] / 100; detail = Settings["detail"] / 100; lit = Settings["glow"] / 100
         sun[0] = ((if (o == null) 0f else side) * m * 1.2f + Settings["side"] / 100 * 1.6f).coerceIn(-1.8f, 1.8f); sun[1] = .7f; sun[2] = .6f
         val n = sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]); for (i in 0..2) sun[i] /= n
         soft = Settings["soft"] / 100 * 3 * longSide / 1920; shadow = Settings["shadow"] / 100 * .8f
@@ -535,8 +535,27 @@ internal fun gltfNumbers(b: ByteBuffer, bin: Int, views: List<Any?>, accessor: A
     return r
 }
 
-/** What an avatar has on, ready to draw: the pieces left out, by name, for a material the picture file that takes the place of its own, and how far its own shapes are moved, from 0 to 1. */
-class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap(), val shapes: Map<String, Float> = emptyMap())
+/** The three textures a material can have: its colour, how its surface leans in small places, and where it shines by itself. */
+object Slots {
+    const val COLOUR = "colour"; const val NORMAL = "normal"; const val GLOW = "glow"
+    val all = listOf(COLOUR, NORMAL, GLOW)
+    /** The name of one slot of one material in a map. Names of materials never hold a tab. */
+    fun of(material: String, kind: String) = "$material\t$kind"
+    /** The longest side that is kept, because a texture of 4096 takes 85 MB. The colour is what one sees most, so it may be large. */
+    fun most(kind: String) = when (kind) { NORMAL -> 2048; GLOW -> 1024; else -> 4096 }
+    private val glow = Regex("emis|emit", RegexOption.IGNORE_CASE); private val normal = Regex("normal|_nrml?(?![a-z])|_nor(?![a-z])|_nm(?![a-z])|_n(?![a-z])", RegexOption.IGNORE_CASE)
+    private val colour = Regex("base|albedo|diffuse|colou?r", RegexOption.IGNORE_CASE); private val shine = Regex("glow|_em?(?![a-z])|illum", RegexOption.IGNORE_CASE)
+    private val other = Regex("rough|metal|smooth|mask|_ao(?![a-z])|occlusion|height|bump|specular|matcap", RegexOption.IGNORE_CASE)
+    /** Which slot a texture file is for, judged by its name, or null for one that the app has no use for. */
+    fun kindOf(file: String): String? { val n = file.substringBeforeLast('.')
+        return when { glow.containsMatchIn(n) -> GLOW; normal.containsMatchIn(n) -> NORMAL; colour.containsMatchIn(n) -> COLOUR; shine.containsMatchIn(n) -> GLOW; other.containsMatchIn(n) -> null; else -> COLOUR } }
+    /** A file name without the words that tell the slot, so that textures of the same part can be matched with each other. */
+    fun stem(file: String) = file.substringBeforeLast('.').lowercase().replace(Regex("normals?|emissi(on|ve)|emit|base|albedo|diffuse|colou?r|glow|map|_(d|n|nrml?|nor|nm|em?|c|bc)(?![a-z])"), "").filter { it.isLetterOrDigit() }
+}
+
+/** What an avatar has on, ready to draw: the pieces left out, by name, for a slot the texture file that takes the place of the avatar's own (nothing in place of the name for a slot that was emptied), and how far its own shapes are moved, from 0 to 1.
+ *  With `bare`, slots that are not named are empty; otherwise they have what the avatar's file brings. */
+class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap(), val shapes: Map<String, Float> = emptyMap(), val bare: Boolean = false)
 
 /** How one of the avatar's shapes for looking sideways turns the eye, found out from the way its points move. Avatars differ a lot here: one turns its eyes by 10 degrees at most, another by 40.
  *  Real eyeballs turn around a middle, so they can be turned further than the shape goes without bulging. Flat eyes only slide, and so does this. */
@@ -636,7 +655,8 @@ class Avatar(file: ByteArray) {
         val world = FloatArray(16)
     }
     private class Morph(val at: IntArray, val d: FloatArray) { var share: FloatArray? = null }
-    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "", val holes: Boolean = false) {
+    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "", val holes: Boolean = false, /** The numbers of the other two textures, or -1. */ val normal: Int = -1, val glow: Int = -1, val glowColour: FloatArray = floatArrayOf(1f, 1f, 1f)) {
+        fun image(kind: String) = when (kind) { Slots.NORMAL -> normal; Slots.GLOW -> glow; else -> image }
         internal val moved = FloatArray(pos.size)
         /** Position and normal of every point, six numbers each. */
         val out: FloatBuffer = ByteBuffer.allocateDirect(count * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -656,17 +676,10 @@ class Avatar(file: ByteArray) {
         val face = parts.indices.any { parts[it].name == n && "jawOpen" in morphs[it] }
         !face && (Regex("glass|goggle|earring|mask|hat|cap|hood|mic|phone|piercing|band|clip|bow", RegexOption.IGNORE_CASE).containsMatchIn(n) || !Regex("eye|hair|face|head|body|teeth|tooth|tongue|brow|lash|mouth|jaw|nose|ear|fur|fluff|neck|horn", RegexOption.IGNORE_CASE).containsMatchIn(n))
     }
-    /** The materials a skin can bring a new picture for, each with the pieces it covers. */
-    val surfaces: List<Pair<String, List<String>>> get() = (parts.filter { it.image >= 0 }.ifEmpty { parts }).groupBy({ it.material }, { it.name }).map { it.key to it.value.distinct() }
-    /** Which of the surfaces a picture with this file name is probably for: the one it names, otherwise the face. */
-    fun surfaceFor(file: String): Int {
-        fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
-        val f = plain(file); val all = surfaces
-        val named = all.indices.maxByOrNull { i -> (all[i].second + all[i].first).map(::plain).filter { it.length > 2 && it in f }.maxOfOrNull { it.length } ?: 0 } ?: return 0
-        if ((all[named].second + all[named].first).map(::plain).any { it.length > 2 && it in f }) return named
-        val face = parts.indices.maxByOrNull { morphs[it].size } ?: return 0
-        return all.indexOfFirst { it.first == parts[face].material }.coerceAtLeast(0)
-    }
+    /** The names of the materials. Each has its own slots for textures. */
+    val materials get() = parts.map { it.material }.distinct()
+    /** Whether the file itself has a texture for this slot. */
+    fun brings(material: String, kind: String) = parts.any { it.material == material && it.image(kind) >= 0 }
     /** The file's own shapes, such as other ears, in the order of the file: all that move something and that neither face tracking nor speech uses. */
     val ownShapes: List<String> get() = morphs.flatMap { m -> m.filterValues { it.at.isNotEmpty() }.keys }.distinct().filter { it.lowercase() !in taken && !it.startsWith("vrc.", true) }
     /** Those that seem to change how the head is built. The others are mostly expressions; the user can add them. */
@@ -715,9 +728,10 @@ class Avatar(file: ByteArray) {
             for (p0 in mesh.list("primitives")) {
                 val p = p0.obj(); val at = p["attributes"].obj(); val pos = numbers(at.int("POSITION")); val c = pos.size / 3
                 val mat = (p["material"] as? Double)?.let { mats[it.toInt()].obj() }; val pbr = mat?.get("pbrMetallicRoughness")?.obj()
-                val image = pbr?.get("baseColorTexture")?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
+                fun source(t: Any?) = t?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
+                val image = source(pbr?.get("baseColorTexture")); val lit = mat?.get("emissiveFactor").floats()?.takeIf { it.size == 3 && it.any { x -> x > 0 } } // without a factor the format says that nothing glows
                 parts += Part(mat?.get("doubleSided") == true, c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
-                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "), mat?.get("alphaMode") == "MASK")
+                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "), mat?.get("alphaMode") == "MASK", source(mat?.get("normalTexture")), if (lit != null) source(mat?.get("emissiveTexture")) else -1, lit ?: floatArrayOf(1f, 1f, 1f))
                 val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
                 val shapes = LinkedHashMap<String, Morph>()
                 p.list("targets").forEachIndexed { i, t ->
@@ -758,7 +772,7 @@ class Avatar(file: ByteArray) {
         val sizes = images.map(picture)
         val pieces = parts.mapIndexed { i, p ->
             fun wide(k: Int): String { var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE; for (o in k until p.pos.size step 3) { lo = min(lo, p.pos[o]); hi = max(hi, p.pos[o]) }; return if (hi < lo) "0" else cm(hi - lo) }
-            "${i + 1} ${p.name} [${p.material}], ${p.tri.size / 3} triangles, ${wide(0)} × ${wide(1)} × ${wide(2)} cm, ${morphs[i].size} shapes, " + (sizes.getOrNull(p.image)?.let { "picture ${p.image + 1}: $it" } ?: "no picture")
+            "${i + 1} ${p.name} [${p.material}], ${p.tri.size / 3} triangles, ${wide(0)} × ${wide(1)} × ${wide(2)} cm, ${morphs[i].size} shapes, " + (sizes.getOrNull(p.image)?.let { "picture ${p.image + 1}: $it" } ?: "no picture") + (sizes.getOrNull(p.normal)?.let { ", normal $it" } ?: "") + (sizes.getOrNull(p.glow)?.let { ", glow $it" } ?: "")
         }
         val far = java.util.TreeMap<String, Float>(); val where = HashMap<String, ArrayList<Int>>()
         morphs.forEachIndexed { i, m -> for ((name, s) in m) {
@@ -959,16 +973,24 @@ class Box {
 object Shaders {
     const val HEAD_V = """#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec2 t;
-uniform mat4 model, view; out vec3 vN; out vec2 vT;
-void main(){ vN = mat3(model) * n; vT = t; gl_Position = view * model * vec4(p, 1.); }"""
+uniform mat4 model, view; out vec3 vN, vP; out vec2 vT;
+void main(){ vec4 q = model * vec4(p, 1.); vN = mat3(model) * n; vP = q.xyz; vT = t; gl_Position = view * q; }"""
     const val HEAD_F = """#version 300 es
 precision highp float;
-in vec3 vN; in vec2 vT; out vec4 o;
-uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uHoles, uColour, uShade, uDynamic; uniform vec3 uShine[4], uGlow[3];
+in vec3 vN, vP; in vec2 vT; out vec4 o;
+uniform sampler2D map, mapNormal, mapGlow; uniform float uDetail; uniform vec3 uLit; // how strong the normal texture is, and the glow 
+uniform vec4 base; uniform vec3 uTint, uSun; uniform float uHoles, uColour, uShade, uDynamic; uniform vec3 uShine[4], uGlow[3];
 void main(){
-  vec4 t = texture(map, vT); if (t.a < uHoles) discard; // around lashes, for example
-  vec3 c = t.rgb * base.rgb, n = normalize(vN);
+  vec4 t = texture(map, vT); vec3 c = t.rgb * base.rgb, n = normalize(vN), lit = vec3(0.);
   if (!gl_FrontFacing) n = -n;
+  if (uDetail > 0.) { // which way the texture lies on the surface is read from neighbouring pixels, because avatar files often do not tell
+    vec3 a = dFdx(vP), b = dFdy(vP); vec2 s = dFdx(vT), r = dFdy(vT); float d = s.x * r.y - r.x * s.y;
+    vec3 x = (a * r.y - b * s.y) * sign(d), y = (a * r.x - b * s.x) * sign(d); // to the right and up in the texture
+    x -= n * dot(n, x); y -= n * dot(n, y); float lx = length(x), ly = length(y);
+    if (lx > 0. && ly > 0.) { vec2 m = texture(mapNormal, vT).rg * 2. - 1.; float z = sqrt(max(0., 1. - dot(m, m))); m *= uDetail; n = normalize(x / lx * m.x + y / ly * m.y + n * max(z, .05)); }
+  }
+  if (uLit.r + uLit.g + uLit.b > 0.) lit = texture(mapGlow, vT).rgb * uLit;
+  if (t.a < uHoles) discard; // around lashes, for example
   if (uDynamic > 0.) { // the light read from the real face, and a faint edge in the colour of what is behind
     c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade * (1. - uDynamic)); // the weaker it is, the more of the plain shading stays
     c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
@@ -980,7 +1002,7 @@ void main(){
     c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade);
     c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
   }
-  o = vec4(clamp(c, 0., 1.), 1.);
+  o = vec4(clamp(c + lit, 0., 1.), 1.); // what glows stays bright in a dark room
 }"""
     const val MIX_V = """#version 300 es
 out vec2 u; uniform float mirror;

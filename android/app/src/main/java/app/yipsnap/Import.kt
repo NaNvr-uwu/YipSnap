@@ -14,7 +14,9 @@ import kotlin.math.sqrt
 
 internal class Joint(val name: String, val parent: Int, val world: FloatArray)
 /** What a piece is painted with. `file` is the name of the texture the avatar was made with, if the file tells. */
-internal class Surface(val name: String, val texture: ByteArray?, val file: String, val colour: FloatArray, val both: Boolean = false, val holes: Boolean = false)
+internal class Surface(val name: String, val texture: ByteArray?, val file: String, val colour: FloatArray, val both: Boolean = false, val holes: Boolean = false, val normal: Extra = Extra(), val glow: Extra = Extra(), val glowColour: FloatArray = floatArrayOf(1f, 1f, 1f))
+/** A normal or glow texture: what the file holds, and what it was called. */
+internal class Extra(val texture: ByteArray? = null, val file: String = "")
 /** The points a shape moves, and how far. */
 internal class Shape(val at: IntArray, val d: FloatArray)
 internal class Piece(val name: String, val surface: Int, val pos: FloatArray, val nor: FloatArray, val uv: FloatArray, val tri: IntArray, val joint: IntArray, val weight: FloatArray, val shapes: Map<String, Shape>)
@@ -119,10 +121,19 @@ internal class Gltf(private val b: ByteBuffer) : Body() {
         ((ext?.get("VRMC_vrm") as? Map<*, *>)?.get("humanoid") as? Map<*, *>)?.let { h -> for ((k, x) in h["humanBones"] as? Map<*, *> ?: emptyMap<Any, Any>()) named[k.toString()] = x.obj().int("node") }
         head = named["head"] ?: -1; val l = named["leftEye"]; val r = named["rightEye"]; if (l != null && r != null) eyes = l to r
         val texs = g.list("textures"); val imgs = g.list("images")
-        for (m0 in g.list("materials")) { val m = m0.obj(); val p = m["pbrMetallicRoughness"]?.obj()
-            val image = p?.get("baseColorTexture")?.obj()?.let { t -> imgs.getOrNull(texs[t.int("index")].obj().int("source")) }?.obj()
-            val bytes = image?.get("bufferView")?.let { v -> val w = views[(v as Double).toInt()].obj(); val o = bin + w.int("byteOffset"); ByteArray(w.int("byteLength")) { b.get(o + it) } }
-            surfaces += Surface((m["name"] ?: "no name").toString(), bytes?.takeIf(::isTexture), (image?.get("name") ?: "").toString(), p?.get("baseColorFactor").floats()?.takeIf { it.size >= 3 } ?: floatArrayOf(1f, 1f, 1f), m["doubleSided"] == true, m["alphaMode"] == "MASK" || m["alphaMode"] == "BLEND") }
+        // VRM 0 often keeps the real materials beside the ordinary ones.
+        val toon = ((ext?.get("VRM") as? Map<*, *>)?.get("materialProperties") as? List<*>).orEmpty()
+        g.list("materials").forEachIndexed { i, m0 -> val m = m0.obj(); val p = m["pbrMetallicRoughness"]?.obj()
+            fun texture(index: Int?): Extra { val image = index?.let { texs.getOrNull(it) }?.obj()?.get("source")?.let { s -> imgs.getOrNull((s as Double).toInt()) }?.obj()
+                val bytes = image?.get("bufferView")?.let { v -> val w = views[(v as Double).toInt()].obj(); val o = bin + w.int("byteOffset"); ByteArray(w.int("byteLength")) { b.get(o + it) } }
+                return Extra(bytes?.takeIf(::isTexture), (image?.get("name") ?: "").toString()) }
+            fun ordinary(o: Any?) = (o as? Map<*, *>)?.get("index")?.let { (it as Double).toInt() }
+            val more = toon.getOrNull(i) as? Map<*, *>; fun special(name: String) = ((more?.get("textureProperties") as? Map<*, *>)?.get(name) as? Double)?.toInt()
+            val t = texture(ordinary(p?.get("baseColorTexture"))); val light = ordinary(m["emissiveTexture"])
+            val lit = if (light != null) m["emissiveFactor"].floats() else ((more?.get("vectorProperties") as? Map<*, *>)?.get("_EmissionColor")).floats()
+            val shines = lit != null && lit.size >= 3 && (0..2).any { lit[it] > 0 }
+            surfaces += Surface((m["name"] ?: "no name").toString(), t.texture, t.file, p?.get("baseColorFactor").floats()?.takeIf { it.size >= 3 } ?: floatArrayOf(1f, 1f, 1f), m["doubleSided"] == true, m["alphaMode"] == "MASK" || m["alphaMode"] == "BLEND",
+                texture(ordinary(m["normalTexture"]) ?: special("_BumpMap")), if (shines) texture(light ?: special("_EmissionMap")) else Extra(), if (shines) FloatArray(3) { lit!![it].coerceIn(0f, 1f) } else floatArrayOf(1f, 1f, 1f)) }
         surfaces += Surface("no name", null, "", floatArrayOf(.8f, .8f, .8f))
     }
     private fun numbers(i: Int) = gltfNumbers(b, bin, views, accs[i])
@@ -260,33 +271,38 @@ tongueOut = tongueLongStep1
 /** Why a file cannot be used, when it is the avatar and not the file that is at fault. */
 class NoFaceTracking : IllegalArgumentException("it has no face tracking blendshapes")
 
-/** Something that is painted. `file` is the texture the avatar was made with, if known, and `own` the texture inside the file. */
-class Painted(val name: String, val pieces: List<String>, val file: String, val own: ByteArray?, internal val colour: FloatArray, internal val both: Boolean, internal val holes: Boolean)
+/** Something that is painted. For each slot, `files` has what the texture the avatar was made with is called, if known, and `own` the texture inside the file. */
+class Painted(val name: String, val pieces: List<String>, val files: Map<String, String>, val own: Map<String, ByteArray>, internal val colour: FloatArray, internal val both: Boolean, internal val holes: Boolean, internal val glow: FloatArray)
 
 /** A head that is ready except for its textures. Its points already lie in the file `bin`, so that they do not take up memory while the user chooses. */
 class Head internal constructor(val paints: List<Painted>, /** What will not move, in plain words. */ val missing: List<String>, val bin: File, private val views: List<String>, private val rest: String) {
-    /** Which texture files belong to which paint, judged by their names. */
-    fun match(files: List<String>): Map<Int, String> {
+    /** Which texture files belong to which slot of which paint, judged by their names. */
+    fun match(files: List<String>): Map<Pair<Int, String>, String> {
         fun plain(s: String) = s.substringBeforeLast('.').lowercase().filter { it.isLetterOrDigit() }
-        val other = Regex("normal|_n\\b|_nrm|rough|metal|smooth|emis|mask|_ao\\b|occlusion|height|specular|matcap", RegexOption.IGNORE_CASE); val out = LinkedHashMap<Int, String>()
-        val good = files.filter { !other.containsMatchIn(it.substringBeforeLast('.')) }.ifEmpty { files }
-        paints.forEachIndexed { i, p ->
-            files.firstOrNull { p.file.isNotEmpty() && plain(it) == plain(p.file) }?.let { out[i] = it; return@forEachIndexed }
-            fun fits(names: List<String>) = good.mapNotNull { f -> names.map(::plain).filter { it.length > 2 && it in plain(f) }.maxOfOrNull { it.length }?.let { f to it } }.maxByOrNull { (f, n) -> n * 100 - f.length }?.first
-            (fits(listOf(p.name)) ?: fits(p.pieces) ?: files.singleOrNull()?.takeIf { paints.size == 1 })?.let { out[i] = it }
-        }
+        val out = LinkedHashMap<Pair<Int, String>, String>()
+        for (kind in Slots.all) { val good = files.filter { Slots.kindOf(it) == kind }.ifEmpty { if (kind == Slots.COLOUR) files.filter { Slots.kindOf(it) == null } else emptyList() }
+            paints.forEachIndexed { i, p ->
+                val known = p.files[kind]
+                files.firstOrNull { known != null && plain(it) == plain(known) }?.let { out[i to kind] = it; return@forEachIndexed }
+                fun fits(names: List<String>) = good.mapNotNull { f -> names.map(::plain).filter { it.length > 2 && it in plain(f) }.maxOfOrNull { it.length }?.let { f to it } }.maxByOrNull { (f, n) -> n * 100 - f.length }?.first
+                val colour = (out[i to Slots.COLOUR] ?: p.files[Slots.COLOUR])?.let(Slots::stem)?.ifEmpty { null } // a normal texture mostly has the same name as the colour, but for its end
+                (fits(listOf(p.name)) ?: fits(p.pieces) ?: good.firstOrNull { kind != Slots.COLOUR && Slots.stem(it) == colour } ?: good.singleOrNull()?.takeIf { paints.size == 1 })?.let { out[i to kind] = it }
+            } }
         return out
     }
 
-    /** Writes the head as a GLB file. `textures` are the ones the user chose, by the number of the paint; they count more than the file's own. */
-    fun save(to: File, textures: Map<Int, File> = emptyMap()) {
-        val size = bin.length(); var at = size; val all = ArrayList(views); val images = ArrayList<String>(); val adds = ArrayList<Pair<ByteArray, Int>>()
-        val materials = paints.mapIndexed { i, p -> val t = textures[i]?.readBytes() ?: p.own
-            val image = t?.let { val pad = ((4 - it.size % 4) % 4); all += """{"buffer":0,"byteOffset":$at,"byteLength":${it.size}}"""; at += it.size + pad; adds += it to pad
-                images += """{"mimeType":"${kind(it) ?: "image/png"}","bufferView":${all.size - 1}}"""; ""","baseColorTexture":{"index":${images.size - 1}}""" } ?: ""
+    /** Writes the head as a GLB file. `textures` are the ones the user chose for a slot, or null where it shall stay empty; they count more than the file's own. */
+    fun save(to: File, textures: Map<Pair<Int, String>, File?> = emptyMap()) {
+        val size = bin.length(); var at = size; val all = ArrayList(views); val images = ArrayList<String>(); val adds = ArrayList<Pair<Any, Int>>() // files are only opened when it is their turn, to need little memory
+        val materials = paints.mapIndexed { i, p ->
+            fun put(kind: String): String? { val slot = i to kind; val x: Any = (if (slot in textures) textures[slot] else p.own[kind]) ?: return null
+                val long = if (x is File) x.length() else (x as ByteArray).size.toLong(); val pad = ((4 - long % 4) % 4).toInt(); val start = if (x is File) x.inputStream().use { s -> ByteArray(16).let { b -> b.copyOf(maxOf(0, s.read(b))) } } else x as ByteArray
+                all += """{"buffer":0,"byteOffset":$at,"byteLength":$long}"""; at += long + pad; adds += x to pad
+                images += """{"mimeType":"${kind(start) ?: "image/png"}","bufferView":${all.size - 1}}"""; return """{"index":${images.size - 1}}""" }
+            val image = put(Slots.COLOUR); val normal = put(Slots.NORMAL); val glow = put(Slots.GLOW)
             // With a texture, the file's own colour is mostly a leftover of the program it was made in.
-            val c = if (t != null) floatArrayOf(1f, 1f, 1f) else p.colour
-            """{"name":${quoted(p.name)},"doubleSided":${p.both},"alphaMode":"${if (p.holes && t != null) "MASK" else "OPAQUE"}","pbrMetallicRoughness":{"baseColorFactor":[${c[0]},${c[1]},${c[2]},1]$image}}""" }
+            val c = if (image != null) floatArrayOf(1f, 1f, 1f) else p.colour; val lit = if (textures[i to Slots.GLOW] != null) floatArrayOf(1f, 1f, 1f) else p.glow
+            """{"name":${quoted(p.name)},"doubleSided":${p.both},"alphaMode":"${if (p.holes && image != null) "MASK" else "OPAQUE"}","pbrMetallicRoughness":{"baseColorFactor":[${c[0]},${c[1]},${c[2]},1]${image?.let { ""","baseColorTexture":$it""" } ?: ""}}${normal?.let { ""","normalTexture":$it""" } ?: ""}${glow?.let { ""","emissiveTexture":$it,"emissiveFactor":[${lit[0]},${lit[1]},${lit[2]}]""" } ?: ""}}""" }
         val pictures = if (images.isEmpty()) "" else ""","textures":[${images.indices.joinToString(",") { """{"source":$it}""" }}],"images":[${images.joinToString(",")}]"""
         var json = """{"asset":{"version":"2.0","generator":"YipSnap"},$rest,"materials":[${materials.joinToString(",")}]$pictures,"bufferViews":[${all.joinToString(",")}],"buffers":[{"byteLength":$at}]}""".toByteArray()
         json += ByteArray((4 - json.size % 4) % 4) { ' '.code.toByte() }
@@ -294,7 +310,7 @@ class Head internal constructor(val paints: List<Painted>, /** What will not mov
         fun head(vararg n: Int) = ByteBuffer.allocate(n.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> n.forEach { b.putInt(it) } }.array()
         to.outputStream().buffered().use { o ->
             o.write(head(0x46546C67, 2, (28 + json.size + at).toInt(), json.size, 0x4E4F534A)); o.write(json); o.write(head(at.toInt(), 0x004E4942))
-            bin.inputStream().use { it.copyTo(o) }; for ((b, pad) in adds) { o.write(b); o.write(ByteArray(pad)) }
+            bin.inputStream().use { it.copyTo(o) }; for ((b, pad) in adds) { if (b is File) b.inputStream().use { it.copyTo(o) } else o.write(b as ByteArray); o.write(ByteArray(pad)) }
         }
     }
 }
@@ -324,7 +340,8 @@ class Import private constructor(file: ByteBuffer, done: (Int, Float) -> Unit) {
         pieces = cut; used = cut.map { it.surface }.distinct()
         val names = HashSet<String>()
         paints = used.map { s -> val x = body.surfaces[s]; var n = clean(x.name); var i = 2; while (!names.add(n)) n = clean(x.name) + " " + i++ // skins go by these names, so each has its own
-            Painted(n, cut.filter { it.surface == s }.map { clean(it.name) }.distinct(), x.file, x.texture?.let(Targa::plain), x.colour, x.both, x.holes || Regex("lash|cutout|transp|alpha|blush|tear", RegexOption.IGNORE_CASE).containsMatchIn(n)) }
+            Painted(n, cut.filter { it.surface == s }.map { clean(it.name) }.distinct(), mapOf(Slots.COLOUR to x.file, Slots.NORMAL to x.normal.file, Slots.GLOW to x.glow.file).filterValues { it.isNotEmpty() },
+                listOf(Slots.COLOUR to x.texture, Slots.NORMAL to x.normal.texture, Slots.GLOW to x.glow.texture).mapNotNull { (k, t) -> t?.let { k to Targa.plain(it) } }.toMap(), x.colour, x.both, x.holes || Regex("lash|cutout|transp|alpha|blush|tear", RegexOption.IGNORE_CASE).containsMatchIn(n), x.glowColour) }
         done(2, 1f)
     }
     private lateinit var left: List<Int>; private lateinit var right: List<Int> // the eye bones, and what hangs on them

@@ -119,11 +119,16 @@ internal class Fbx(file: ByteBuffer) : Body() {
         for (i in models.indices) joints += Joint(models[i].title(), parent[i], M4.mul(world, bound[i] ?: pose(i, 0)))
         posed = Array(models.size) { pose(it, 0) }
         for (m in things.values) if (m.name == "Material") {
-            val t = into[m.id()].orEmpty().filter { things[it.from]?.name == "Texture" }.sortedByDescending { l -> listOf("DiffuseColor", "Maya|baseColor", "3dsMax|Parameters|base_color_map").indexOf(l.what).let { if (it < 0) -9 else -it } }.firstOrNull { Regex("diff|base|color", RegexOption.IGNORE_CASE).containsMatchIn(it.what) && !it.what.startsWith("Transp") }?.let { things[it.from] }
-            val v = t?.hanging("Video")?.firstOrNull()
-            val hint = listOf(t?.get("RelativeFilename"), t?.get("FileName"), v?.get("RelativeFilename"), v?.get("Filename")).firstNotNullOfOrNull { n -> n?.text(0)?.ifBlank { null } }?.substringAfterLast('/')?.substringAfterLast('\\') ?: ""
+            val hung = into[m.id()].orEmpty().filter { things[it.from]?.name == "Texture" }
+            fun texture(l: Link?): Extra { val t = l?.let { things[it.from] }; val v = t?.hanging("Video")?.firstOrNull()
+                val hint = listOf(t?.get("RelativeFilename"), t?.get("FileName"), v?.get("RelativeFilename"), v?.get("Filename")).firstNotNullOfOrNull { n -> n?.text(0)?.ifBlank { null } }?.substringAfterLast('/')?.substringAfterLast('\\') ?: ""
+                return Extra(v?.get("Content")?.raw(0)?.takeIf(::isTexture), hint) }
+            val t = texture(hung.sortedByDescending { l -> listOf("DiffuseColor", "Maya|baseColor", "3dsMax|Parameters|base_color_map").indexOf(l.what).let { if (it < 0) -9 else -it } }.firstOrNull { Regex("diff|base|color", RegexOption.IGNORE_CASE).containsMatchIn(it.what) && !Regex("^Transp|emiss|specular|ambient|reflect", RegexOption.IGNORE_CASE).containsMatchIn(it.what) })
+            // A bump texture is mostly a normal texture too, but can also be one of heights, so its name has to say it.
+            val normal = hung.filter { Regex("normal", RegexOption.IGNORE_CASE).containsMatchIn(it.what) }.map(::texture).firstOrNull() ?: hung.filter { Regex("bump", RegexOption.IGNORE_CASE).containsMatchIn(it.what) }.map(::texture).firstOrNull { Slots.kindOf(it.file) == Slots.NORMAL }
+            val glow = hung.firstOrNull { Regex("emiss", RegexOption.IGNORE_CASE).containsMatchIn(it.what) && !it.what.endsWith("Factor") }?.let(::texture)
             numbers[m.id()] = surfaces.size
-            surfaces += Surface(m.title().ifBlank { "no name" }, v?.get("Content")?.raw(0)?.takeIf(::isTexture), hint, m.triple("DiffuseColor", .8f))
+            surfaces += Surface(m.title().ifBlank { "no name" }, t.texture, t.file, m.triple("DiffuseColor", .8f), normal = normal ?: Extra(), glow = glow ?: Extra())
         }
         surfaces += Surface("no name", null, "", floatArrayOf(.8f, .8f, .8f))
     }

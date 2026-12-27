@@ -12,11 +12,15 @@ def picture(name, a, b):
     im = bpy.data.images.new(name, 64, 64); px = []
     for y in range(64):
         for x in range(64): px += [*(a if (x // 8 + y // 8) % 2 else b), 1]
-    im.pixels = px; im.filepath_raw = os.path.join(out, name + '.png'); im.file_format = 'PNG'; im.save(); return im
+    im.pixels = px
+    if name.endswith('_Normal'): im.colorspace_settings.name = 'Non-Color'
+    im.filepath_raw = os.path.join(out, name + '.png'); im.file_format = 'PNG'; im.save(); return im
 
-def material(name, image, colour=(.8, .8, .8)):
+def material(name, image, colour=(.8, .8, .8), normal=None, glow=None):
     m = bpy.data.materials.new(name); m.use_nodes = True; s = m.node_tree.nodes['Principled BSDF']; s.inputs['Base Color'].default_value = (*colour, 1); m.diffuse_color = (*colour, 1)
     if image: t = m.node_tree.nodes.new('ShaderNodeTexImage'); t.image = image; m.node_tree.links.new(t.outputs['Color'], s.inputs['Base Color'])
+    if normal: t = m.node_tree.nodes.new('ShaderNodeTexImage'); t.image = normal; n = m.node_tree.nodes.new('ShaderNodeNormalMap'); m.node_tree.links.new(t.outputs['Color'], n.inputs['Color']); m.node_tree.links.new(n.outputs['Normal'], s.inputs['Normal'])
+    if glow: t = m.node_tree.nodes.new('ShaderNodeTexImage'); t.image = glow; m.node_tree.links.new(t.outputs['Color'], s.inputs['Emission Color']); s.inputs['Emission Strength'].default_value = 1
     return m
 
 def ball(points, faces, tags, middle, size, tag, r=16, c=24):
@@ -31,7 +35,7 @@ def ball(points, faces, tags, middle, size, tag, r=16, c=24):
 def make(names, eyes, scale=1.0, front=True):
     """`names` turns this script's names of shapes into those of the file; None leaves the shape out. The avatar looks along -Y, as in Blender, and its left is at +X."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    skin = material('Head_Mat', picture('Test_Head', (1, .42, .24), (1, .89, .78))); suit = material('Suit', picture('Test_Suit', (.1, .5, .2), (.1, .3, .1))); iris = material('Iris', None, (.1, .25, .9)); frame = material('Frame', picture('Test_Frame', (.92, .08, .82), (.92, .08, .82)))
+    skin = material('Head_Mat', picture('Test_Head', (1, .42, .24), (1, .89, .78)), normal=picture('Test_Head_Normal', (.65, .5, .9), (.35, .5, .9))); suit = material('Suit', picture('Test_Suit', (.1, .5, .2), (.1, .3, .1))); iris = material('Iris', None, (.1, .25, .9)); frame = material('Frame', picture('Test_Frame', (.92, .08, .82), (.92, .08, .82)), glow=picture('Test_Frame_Glow', (.08, 0, .06), (.08, 0, .06)))
     rig = bpy.data.objects.new('Armature', bpy.data.armatures.new('Armature')); bpy.context.collection.objects.link(rig); bpy.context.view_layer.objects.active = rig; bpy.ops.object.mode_set(mode='EDIT')
     bones = [('Hips', None, (0, 0, .9), (0, 0, 1)), ('Spine', 'Hips', (0, 0, 1), (0, 0, 1.3)), ('Neck', 'Spine', (0, 0, 1.36), (0, 0, 1.45)), ('Head', 'Neck', (0, 0, 1.45), (0, 0, 1.7)), ('Ear_L', 'Head', (.07, 0, 1.68), (.1, 0, 1.8)), ('Ear_R', 'Head', (-.07, 0, 1.68), (-.1, 0, 1.8)), ('LeftLeg', 'Hips', (.1, 0, .9), (.1, 0, .1))]
     if eyes: bones += [('Eye_L', 'Head', (.04, -.07, 1.58), (.04, -.12, 1.58)), ('Eye_R', 'Head', (-.04, -.07, 1.58), (-.04, -.12, 1.58))]

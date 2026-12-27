@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
 
     private val pickTextures = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { l -> if (l.isNotEmpty()) takeTextures(l, null) }
     private val pickTexture = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = wanted; wanted = null; if (uri != null && to != null) takeTextures(listOf(uri), to) }
-    private val pickSkin = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = prefs.getString("skinfor", null)?.split("\t"); prefs.edit().remove("skinfor").apply(); if (uri != null && to != null && to.size == 2) loadSkin(to[0], to[1], uri) }
+    private val pickSkin = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = prefs.getString("skinfor", null)?.split("\t"); prefs.edit().remove("skinfor").apply(); if (uri != null && to != null && to.size == 4) loadSlot(to[0], to[1], to[2], to[3], uri) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)
         testTextures = intent.getBooleanExtra("import", false)
         if (testTextures) main.postDelayed({ bring(Uri.fromFile(File(getExternalFilesDir(null), "Test_avatar." + (if (File(getExternalFilesDir(null), "Test_avatar.vrm").exists()) "vrm" else "fbx"))), null) }, 6000)
-        if (intent.getBooleanExtra("skin", false)) main.postDelayed({ val id = active; files.execute { newSkin(id, "", File(getExternalFilesDir(null), "skin.png").readBytes(), "Sky body") } }, 6000)
+        testSlots = intent.getBooleanExtra("skin", false)
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         if (intent.getBooleanExtra("photo", false)) main.postDelayed({ openPhoto(Uri.fromFile(File(getExternalFilesDir(null), "photo.jpg"))) }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
@@ -181,7 +181,7 @@ class MainActivity : ComponentActivity() {
     private val panels = linkedMapOf(
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint", "x-turn"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
-        "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
+        "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side", "detail", "glow"), "Edges" to listOf("shadow", "soft")),
         "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList(), "Shape" to emptyList()),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
@@ -488,7 +488,11 @@ class MainActivity : ComponentActivity() {
                 if (a == null || !stage.avatarOn) body.addView(label(if (active.isNotEmpty() && a == null) "One moment, the avatar is still loading…" else "Choose an avatar first. Every avatar has its own style.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
                 else when (tab) {
                     "Looks" -> { grid(body, c.looks.map { l -> Item(l.name, shot(active, l.worn), Icon.FACE, l.worn == now, { lookMenu(l) }) { put(l.worn) } } + Item("Save this", null, Icon.PLUS, false, null) { saveLook() }); shoot(active, c.looks.map { it.worn }) }
-                    "Skins" -> { grid(body, listOf(Item("Original", shot(active, Worn()), Icon.FACE, now.skin.isEmpty(), null) { put(now.copy(skin = "")) }) + c.skins.map { s -> Item(s.name, shot(active, Worn(s.id)), Icon.FACE, s.id == now.skin, { skinMenu(s) }) { put(now.copy(skin = s.id)) } } + Item("Add", null, Icon.PLUS, false, null) { addSkin("") }); shoot(active, c.skins.map { Worn(it.id) }) }
+                    "Skins" -> {
+                        strip(body, listOf(Item("New", null, Icon.PLUS, false, null) { newSkin() }, Item("Original", shot(active, Worn()), Icon.FACE, c.skin(now.skin) === c.original, null) { put(now.copy(skin = "")) }) + c.skins.map { s -> Item(s.name, shot(active, Worn(s.id)), Icon.FACE, s.id == now.skin, { skinMenu(s) }) { put(now.copy(skin = s.id)) } })
+                        val s = c.skin(now.skin); for (p in a.materials) body.addView(slotRow(partName(a, p), "", { k -> texture(a, s, p, k) }) { k -> slotTapped(a, s, p, k) })
+                        shoot(active, (c.skins + c.original).map { Worn(it.id) })
+                    }
                     "Accessories" -> {
                         for (p in offered(a)) toggle(plain(p), "", p !in now.off) { put(now.copy(off = if (p in now.off) now.off - p else now.off + p)) }
                         if (a.pieces.size > 1 && offered(a).isEmpty()) body.addView(label(if (c.chosen == null) "This avatar's file seems to have nothing to put on or take off." else "No pieces are chosen for this list.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(4)) })
@@ -549,11 +553,27 @@ class MainActivity : ComponentActivity() {
     private class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
     /** Round pictures with their names, four in a row. */
     private fun grid(body: LinearLayout, list: List<Item>) {
-        for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) { val it = four.getOrNull(i)
-            addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
-                addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
-                addView(label(it.name, 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) }, LinearLayout.LayoutParams(0, -2, 1f)) } })
+        for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) addView(four.getOrNull(i)?.let { round(it, 68) } ?: View(context), LinearLayout.LayoutParams(0, -2, 1f)) })
     }
+    private fun round(it: Item, size: Int) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
+        addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(size), dp(size)))
+        addView(label(it.name, 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) }
+    private var stripAt = 0; private var stripOn = "" // how far the row below is scrolled, and what was in use in it
+    /** The same in one row that scrolls sideways, so that what comes below stays in view. */
+    private fun strip(body: LinearLayout, list: List<Item>) {
+        val row = LinearLayout(this); for (i in list) row.addView(round(i, 58), LinearLayout.LayoutParams(dp(70), -2)); val on = list.indexOfFirst { it.on }; val key = "$active $on ${list.size}"
+        body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row)
+            post { scrollTo(stripAt, 0); if (key != stripOn) { stripOn = key; val x = dp(70) * maxOf(0, on); if (x < scrollX || x + dp(70) > scrollX + width) scrollTo(x + dp(70) - width, 0) }; stripAt = scrollX; setOnScrollChangeListener { _, x, _, _, _ -> stripAt = x } } })
+    }
+    /** A part of the avatar with its three slots for textures: orange with a texture, dashed without. `has` tells what is in a slot, or null. */
+    private fun slotRow(name: String, more: String, has: (String) -> String?, act: (String) -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(6), dp(4), dp(6))
+        addView(LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; addView(label(name, 15f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            if (more.isNotEmpty()) addView(label(more, 13f, 400).shadowed().apply { alpha = .8f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(dp(8), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)) })
+        addView(LinearLayout(context).apply { for (k in Slots.all) { val file = has(k); val title = kindName(k)
+            addView(label(title, 14f, 600).apply { gravity = Gravity.CENTER; isFocusable = true; contentDescription = "$title of $name, ${file ?: "empty"}"; if (file != null) setTextColor(Style.dark) else shadowed(); asButton()
+                background = if (file != null) Style.box(Style.accent, dp(19).toFloat()) else android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(40, 0, 0, 0)); cornerRadius = dp(19).toFloat(); setStroke(dp(1.5), Color.argb(190, 255, 255, 255), dp(5).toFloat(), dp(4).toFloat()) }, null)
+                setOnClickListener { act(k) } }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(3), dp(4), dp(3), 0) }) } }) }
+    private fun kindName(kind: String) = kind.replaceFirstChar { it.uppercase() }
 
     // ---------- your gallery ----------
     private data class Film(val uri: Uri, val ms: Long, val picture: Boolean, val id: Long, val added: Long) { val length get() = if (picture) "" else String.format(Locale.US, "%d:%02d", (ms + 500) / 60_000, (ms + 500) / 1000 % 60) }
@@ -1017,10 +1037,14 @@ class MainActivity : ComponentActivity() {
     private class Bringing { @Volatile var stop = false }
     private var bringing: Bringing? = null
     /** An avatar whose textures are still being chosen. `to` is the avatar whose file it replaces, or null for a new one. */
-    private class Draft(val head: Head, val name: String, val to: String?, val plain: Avatar) { val got = java.util.TreeMap<Int, Pair<File, String>>() }
+    private class Draft(val head: Head, val name: String, val to: String?, val plain: Avatar) {
+        /** What was chosen for a slot of a part, with its name, or null if the slot shall be empty although the file has something for it. */
+        val got = LinkedHashMap<Pair<Int, String>, Pair<File, String>?>()
+        fun has(part: Int, kind: String) = if (part to kind in got) got[part to kind]?.second else if (kind in head.paints[part].own) "in the file" else null
+    }
     private var draft: Draft? = null
-    private var wanted: Int? = null // the part a single texture is being chosen for
-    private var testTextures = false // the automatic test takes them from its own folder
+    private var wanted: Pair<Int, String>? = null // the slot a single texture is being chosen for
+    private var testSlots = false; private var testTextures = false // the automatic test takes them from its own folder
     private fun workshop() = File(cacheDir, "import").apply { mkdirs() }
     private fun stopBringing() { bringing?.stop = true; cancel.isEnabled = false; doing.text = "Cancelling…" }
     private fun load(uri: Uri) = bring(uri, null)
@@ -1047,7 +1071,7 @@ class MainActivity : ComponentActivity() {
                 val bare = File(workshop(), "bare.glb"); head.save(bare); copy.delete()
                 val d = Draft(head, name, to, Avatar(bare.readBytes())); if (job.stop) throw Cancelled()
                 // An FBX names its textures but mostly does not hold them. A part without any texture is meant to be plain.
-                val lacks = head.paints.any { it.own == null && it.file.isNotEmpty() } || head.paints.all { it.own == null }
+                val lacks = head.paints.any { Slots.COLOUR !in it.own && Slots.COLOUR in it.files } || head.paints.all { Slots.COLOUR !in it.own }
                 over { draft = d; if (lacks) texturePage() else bringIn() }
             } catch (e: Throwable) {
                 workshop().listFiles()?.forEach { it.delete() }
@@ -1073,29 +1097,27 @@ class MainActivity : ComponentActivity() {
     }
     /** Shows the parts of the new head and which texture each one has. */
     private fun texturePage() {
-        val d = draft ?: return; val paints = d.head.paints; val without = paints.indices.filter { it !in d.got && paints[it].own == null }
+        val d = draft ?: return; val paints = d.head.paints; val plain = paints.indices.any { d.has(it, Slots.COLOUR) == null }; val any = paints.indices.any { i -> Slots.all.any { d.has(i, it) != null } }
         open(""); viewing = false; page.visibility = View.VISIBLE; if (!editing) { camera.stop(); stage.forgetFrames(); deaf() }; page.removeAllViews()
         val face = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; contentDescription = "Preview of ${d.name}" }
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        paints.forEachIndexed { i, p -> val got = d.got[i]?.second ?: if (p.own != null) "In the file" else null
-            rows.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(62); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat()); asButton()
-                contentDescription = "${plain(p.name)}, ${got ?: "no texture yet"}"; setOnClickListener { chooseTexture(i) }
-                addView(FrameLayout(context).apply { background = Style.box(Color.argb(34, 255, 255, 255), dp(11).toFloat()); addView(if (got != null) android.widget.ImageView(context).apply { setImageDrawable(Icon(Icon.CHECK, dp(22))); scaleType = android.widget.ImageView.ScaleType.CENTER } else label("?", 15f, 600).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1)) }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
-                addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(plain(p.name), 15f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                    addView(label(got ?: if (p.file.isEmpty()) "No texture yet" else "No texture yet, was ${p.file}", 13f, 400).apply { alpha = .8f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }) }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(label(if (got != null) "Change" else "Choose", 15f, 600).apply { setTextColor(Color.rgb(255, 182, 141)); setPadding(dp(8), 0, 0, 0) }) }) }
+        paints.forEachIndexed { i, p -> val was = p.files[Slots.COLOUR]; rows.addView(slotRow(plain(p.name), if (d.has(i, Slots.COLOUR) == null && was != null) "was $was" else "", { k -> d.has(i, k) }) { k -> importSlot(d, i, k) }) }
         page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Textures for ${d.name}", null))
             addView(face, LinearLayout.LayoutParams(-1, minOf(dp(190), resources.displayMetrics.heightPixels / 4)))
-            addView(label(if (without.isEmpty()) "All parts have their texture." else if (d.got.isEmpty() && without.size == paints.size) "This file has no textures inside. Choose them from the folder you got with the avatar." else "Some parts have no texture yet. They keep a plain colour.", 15f), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(10), dp(14), dp(6)) })
+            addView(label(if (!plain) "Every part has its colour. Normal and Glow are extras." else if (any) "Parts without a colour stay plain. Tap a slot to fill it." else "This file has no textures inside. Choose them all at once, or tap a slot. Normal and Glow are extras.", 15f), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(10), dp(14), dp(6)) })
             addView(android.widget.ScrollView(context).apply { setPadding(dp(14), 0, dp(14), 0); addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
             val add = if (d.to == null) "Add" else "Replace"
-            if (d.got.isEmpty()) addView(pill("Choose all textures at once", true) { chooseTexture(null) }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), 0) })
-            addView(if (d.got.isEmpty()) label("$add without textures", 15f, 600).apply { gravity = Gravity.CENTER; paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG; isFocusable = true; asButton(); setOnClickListener { bringIn() } } else pill("$add avatar", true) { bringIn() }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), dp(14)) }) })
+            addView(pill(if (any) "Choose several at once" else "Choose all textures at once", !any) { chooseTexture(null) }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), 0) })
+            addView(if (!any) label("$add without textures", 15f, 600).apply { gravity = Gravity.CENTER; paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG; isFocusable = true; asButton(); setOnClickListener { bringIn() } } else pill("$add avatar", true) { bringIn() }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), dp(14)) }) })
         val now = d.got.toMap()
-        files.execute { try { if (draft === d) { d.plain.wear = Wear(pictures = now.entries.associate { (i, f) -> paints[i].name to f.first.path }); val b = Portrait.of(d.plain); runOnUiThread { face.setImageBitmap(b) } } } catch (e: Throwable) { android.util.Log.w("IMPORT", "no preview, $e") } }
+        files.execute { try { if (draft === d) { d.plain.wear = Wear(pictures = now.entries.associate { (at, f) -> Slots.of(paints[at.first].name, at.second) to (f?.first?.path ?: "") }); val b = Portrait.of(d.plain); runOnUiThread { face.setImageBitmap(b) } } } catch (e: Throwable) { android.util.Log.w("IMPORT", "no preview, $e") } }
     }
-    private fun chooseTexture(part: Int?) {
-        if (testTextures) { takeTextures(getExternalFilesDir(null)!!.listFiles()!!.filter { it.extension in listOf("png", "tga") && it.name.startsWith("Test_") }.map { Uri.fromFile(it) }, part); return }
+    private fun importSlot(d: Draft, part: Int, kind: String) {
+        val now = d.has(part, kind); val at = part to kind; if (now == null) { chooseTexture(at); return }
+        choices("${kindName(kind)} of ${plain(d.head.paints[part].name)}\n$now", "Choose another file" to { chooseTexture(at) }, "Leave this slot empty" to { d.got[at] = null; texturePage() })
+    }
+    private fun chooseTexture(part: Pair<Int, String>?) {
+        if (testTextures) { takeTextures(getExternalFilesDir(null)!!.listFiles()!!.filter { it.extension in listOf("png", "tga") && it.name.startsWith("Test_") && (part == null || Slots.kindOf(it.name) == part.second) }.map { Uri.fromFile(it) }, part); return }
         // Android does not count every texture file as a picture, so all files are shown.
         if (part == null) pickTextures.launch(arrayOf("*/*")) else { wanted = part; pickTexture.launch(arrayOf("*/*")) }
     }
@@ -1112,8 +1134,8 @@ class MainActivity : ComponentActivity() {
             f.outputStream().buffered(1 shl 16).use { Targa.png(data, it) }; return f
         } catch (e: Throwable) { f.delete(); throw e } finally { raw.delete() }
     }
-    /** Takes over chosen textures: for one part, or for all parts whose names fit. */
-    private fun takeTextures(uris: List<Uri>, part: Int?) {
+    /** Takes over chosen textures: for one slot, or for all slots whose names fit. */
+    private fun takeTextures(uris: List<Uri>, part: Pair<Int, String>?) {
         val d = draft ?: run { say("Please choose the avatar file again.", 3000); return }
         files.execute {
             if (uris.size > 1 || part == null) runOnUiThread { say("Reading the textures…", 60_000) }
@@ -1121,12 +1143,14 @@ class MainActivity : ComponentActivity() {
             for (u in uris) { val name = try { fileName(u).ifEmpty { "Texture" } } catch (e: Exception) { "Texture" }
                 try { good[name] = takeTexture(u) } catch (e: Throwable) { bad += name; if (e.message?.contains(" MB") == true) big = true } }
             val found = if (part != null) good.entries.firstOrNull()?.let { mapOf(part to it.key) } ?: emptyMap() else d.head.match(good.keys.toList())
+            val slim = HashMap<Pair<Int, String>, File>()
+            for ((slot, n) in found) if (found.none { (s, x) -> x == n && s.second != slot.second }) slim[slot] = found.entries.firstOrNull { it.value == n && it.key in slim }?.let { slim.getValue(it.key) } ?: Painter.slim(good.getValue(n), slot.second)
             runOnUiThread {
                 say(""); if (draft !== d) return@runOnUiThread
-                for ((i, n) in found) d.got[i] = good.getValue(n) to n
+                for ((i, n) in found) d.got[i] = (slim[i] ?: good.getValue(n)) to n
                 texturePage()
                 if (bad.isNotEmpty()) note(if (bad.size == 1) "One texture can't be used" else "${bad.size} textures can't be used", bad.take(3).joinToString(", ") + (if (bad.size > 3) " and more" else "") + ". " + (if (big) "Each may have up to 60 MB, or 300 MB as TGA." else "The app reads PNG, JPG, TGA and WebP. Other kinds, such as PSD, have to be saved as PNG first."))
-                else if (found.isEmpty()) note("No match found", "The names of these textures don't fit any part. Tap a part to choose its texture yourself.")
+                else if (found.isEmpty()) note("No match found", "The names of these textures don't fit any part. Tap a slot to choose its texture yourself.")
             }
         }
     }
@@ -1137,7 +1161,7 @@ class MainActivity : ComponentActivity() {
         files.execute {
             fun over(then: () -> Unit) = runOnUiThread { if (isFinishing || isDestroyed) return@runOnUiThread; work(false); then() }
             try {
-                val f = File(workshop(), "head.glb"); d.head.save(f, d.got.mapValues { it.value.first }); val b = f.readBytes()
+                val f = File(workshop(), "head.glb"); d.head.save(f, d.got.mapValues { it.value?.first }); val b = f.readBytes()
                 val lost = d.head.missing; val some = if (lost.isEmpty()) null else "Some face tracking blendshapes are missing. These will not move: ${lost.joinToString(", ")}."
                 if (d.to == null) add(b, d.name) { work(false); open("fit"); say("${d.name} added. Set the size here.", 3500); if (some != null) note("${d.name} was added", some) }
                 else { swapFile(d.to, b); over { if (some != null) note("The file was replaced", some) } }
@@ -1152,7 +1176,10 @@ class MainActivity : ComponentActivity() {
         val a = Avatar(b); val fresh = File(headFile(id).path + ".new") // the old file goes only after the new one is complete
         fresh.writeBytes(b); check(fresh.renameTo(headFile(id))) { "no space to save it" }
         faceFile(id).delete(); faces.remove(id); forgetShots(id); preview(id, a)
-        runOnUiThread { val s = avatars.find { it.id == id } ?: return@runOnUiThread; if (id == active) use(id, a) else drawAvatars(); say("${s.name} has its new file. The settings stayed.", 2500) }
+        runOnUiThread { val s = avatars.find { it.id == id } ?: return@runOnUiThread
+            // Textures that the new file brings itself count more than those that were added to the old one.
+            val o = closet(id).original; val old = o.pictures; o.pictures = old.filterKeys { k -> val (m, kind) = k.split("\t"); m in a.materials && !a.brings(m, kind) }; if (o.pictures != old) { keepCloset(id); drop(id, old.values) }
+            if (id == active) use(id, a) else drawAvatars(); say("${s.name} has its new file. The settings stayed.", 2500) }
     }
     private fun loadSaved() {
         if (active.isNotEmpty()) { switchTo(active); return }
@@ -1208,7 +1235,7 @@ class MainActivity : ComponentActivity() {
     private fun savedWorn(id: String) = Worn.of(prefs.getString("worn-$id", null))
     private fun worn(id: String = active) = tried[id] ?: savedWorn(id)
     /** The same with the picture files looked up, for drawing. */
-    private fun wear(id: String, w: Worn = worn(id)) = Wear(w.off, closet(id).skins.find { it.id == w.skin }?.pictures?.mapValues { File(File(filesDir, "avatars"), it.value).path } ?: emptyMap(), w.shapes.mapValues { it.value / 100f })
+    private fun wear(id: String, w: Worn = worn(id)) = closet(id).skin(w.skin).let { s -> Wear(w.off, s.pictures.mapValues { if (it.value.isEmpty()) "" else File(File(filesDir, "avatars"), it.value).path }, w.shapes.mapValues { it.value / 100f }, s.bare) }
     /** Puts something on the avatar in use. Like the sliders, it counts only for the open file or paused video until the user keeps it. */
     private fun put(w: Worn) { hold(w); dress(); drawAvatars() }
     private fun hold(w: Worn) { if (trial != null) tried[active] = w else prefs.edit().putString("worn-$active", w.json().toString()).apply() }
@@ -1229,54 +1256,62 @@ class MainActivity : ComponentActivity() {
     private fun choices(title: String, vararg list: Pair<String, () -> Unit>?) { val l = list.filterNotNull(); android.app.AlertDialog.Builder(this).setTitle(title).setItems(l.map { it.first }.toTypedArray()) { _, i -> l[i].second() }.show() }
     private fun lookMenu(l: SavedLook) { val id = active; choices(l.name, "Rename" to { askName("Rename look", l.name) { l.name = it; keepCloset(id); fill() } }, "Remove" to { closet(id).looks.remove(l); keepCloset(id); fill() }) }
     private fun skinMenu(s: Skin) { val id = active; choices(s.name,
-        if ((head?.surfaces?.size ?: 0) > 1) "Add a texture for another piece" to { addSkin(s.id) } else null,
         "Rename" to { askName("Rename skin", s.name) { s.name = it; keepCloset(id); fill() } }, "Remove" to { removeSkin(id, s) }) }
     private fun removeSkin(id: String, s: Skin) {
         val n = closet(id).looks.count { it.worn.skin == s.id }
-        android.app.AlertDialog.Builder(this).setTitle("Remove ${s.name}?").setMessage("This deletes the skin from the app" + (if (n == 0) "" else if (n == 1) ", and the look that uses it" else ", and the $n looks that use it") + ". The texture you loaded it from stays where it is.").setNegativeButton("Cancel", null)
+        android.app.AlertDialog.Builder(this).setTitle("Remove ${s.name}?").setMessage("This deletes the skin from the app" + (if (n == 0) "" else if (n == 1) ", and the look that uses it" else ", and the $n looks that use it") + ". The textures you loaded it from stay where they are.").setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
                 val c = closet(id); c.skins.remove(s); c.looks.removeAll { it.worn.skin == s.id }; keepCloset(id)
                 savedWorn(id).let { if (it.skin == s.id) prefs.edit().putString("worn-$id", it.copy(skin = "").json().toString()).apply() }; tried[id]?.let { if (it.skin == s.id) tried[id] = it.copy(skin = "") }
-                dress(); drawAvatars(); files.execute { s.pictures.values.forEach { File(File(filesDir, "avatars"), it).delete() } }
+                dress(); drawAvatars(); drop(id, s.pictures.values)
             }.show()
     }
-    /** Asks the phone for a picture: for a new skin, or for one more piece of the skin with this id. */
-    private fun addSkin(to: String) = browse { prefs.edit().putString("skinfor", "$active\t$to").apply(); pickSkin.launch(arrayOf("*/*")) }
-    private fun loadSkin(id: String, to: String, uri: Uri) {
+    /** Deletes texture files that no skin uses any more. Copies of a skin share them. */
+    private fun drop(id: String, old: Collection<String>) { val gone = old.filter { it.isNotEmpty() }.toSet() - closet(id).files(); if (gone.isNotEmpty()) files.execute { gone.forEach { File(File(filesDir, "avatars"), it).delete() } } }
+    private fun partName(a: Avatar, material: String) = plain(if (material == "no name") a.parts.filter { it.material == material }.map { it.name }.distinct().joinToString(", ") else material)
+    /** What is in a slot of a skin, in words, or null if it is empty. */
+    private fun texture(a: Avatar, s: Skin, material: String, kind: String): String? { val f = s.pictures[Slots.of(material, kind)]
+        return if (f == null) { if (!s.bare && a.brings(material, kind)) "from the avatar's file" else null } else if (f.isEmpty()) null else closet().names[f] ?: "chosen earlier" }
+    private fun slotTapped(a: Avatar, s: Skin, material: String, kind: String) {
+        val id = active; val now = texture(a, s, material, kind); val at = Slots.of(material, kind); if (now == null) { askSlot(s.id, at); return }
+        choices("${kindName(kind)} of ${partName(a, material)}\n$now", "Choose another file" to { askSlot(s.id, at) }, "Remove" to { setSlot(id, s, at, ""); say("Removed from ${s.name}.", 1800) })
+    }
+    private fun setSlot(id: String, s: Skin, at: String, file: String) {
+        val old = s.pictures[at]; s.pictures += at to file; keepCloset(id); if (old != null) drop(id, listOf(old)); if (id == active) { dress(); drawAvatars() }
+    }
+    private fun newSkin() {
+        val c = closet(); val from = c.skin(worn().skin)
+        fun make(name: String, pictures: Map<String, String>, bare: Boolean, text: String) { val s = Skin(java.lang.Long.toString(System.currentTimeMillis(), 36), c.freeSkinName(name), pictures, bare); c.skins += s; keepCloset(active); put(worn().copy(skin = s.id)); say(text, 2600) }
+        choices("New skin", "Empty" to { make("Skin", emptyMap(), true, "Every part is grey now. Tap a slot to fill it.") }, "Copy of ${from.name}" to { make("${from.name.take(19)} copy", from.pictures, from.bare, "Copy made. ${from.name} stays as it is.") })
+    }
+    /** Asks the phone for the texture of one slot. */
+    private fun askSlot(skin: String, at: String) = browse {
+        if (testSlots) { loadSlot(active, skin, at.substringBefore("\t"), at.substringAfter("\t"), Uri.fromFile(File(getExternalFilesDir(null), "${at.substringAfter("\t")}.png"))); return@browse }
+        prefs.edit().putString("skinfor", "$active\t$skin\t$at").apply(); pickSkin.launch(arrayOf("*/*")) }
+    private fun loadSlot(id: String, skin: String, material: String, kind: String, uri: Uri) {
         say("Loading the texture…", 60_000)
-        files.execute { try { val f = takeTexture(uri); val b = try { f.readBytes() } finally { f.delete() }; newSkin(id, to, b, avatarName(fileName(uri))) } catch (e: Throwable) { runOnUiThread { say("Could not use this texture: ${e.message}", 5000) } } }
-    }
-    /** Runs on the file thread. A skin can hold one picture for each material, so the user says what this one is for. */
-    private fun newSkin(id: String, to: String, b: ByteArray, name: String) {
-        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
-        require(o.outWidth > 0 && o.outHeight > 0) { "the app reads PNG, JPG, TGA and WebP" }
-        val a = Avatar(headFile(id).readBytes()); val list = a.surfaces; var at = a.surfaceFor(name)
-        val file = File(File(filesDir, "avatars"), "$id-skin-${java.lang.Long.toString(System.currentTimeMillis(), 36)}.img"); file.writeBytes(b)
-        runOnUiThread {
-            say("", 0); if (isFinishing || isDestroyed || avatars.none { it.id == id }) { file.delete(); return@runOnUiThread }
-            if (list.size < 2) { keepSkin(id, to, list[at].first, file, name); return@runOnUiThread }
-            android.app.AlertDialog.Builder(this).setTitle("What is this texture for?").setSingleChoiceItems(list.map { (m, p) -> p.joinToString(", ", transform = ::plain) + " ($m)" }.toTypedArray(), at) { _, i -> at = i }
-                .setNegativeButton("Cancel") { _, _ -> file.delete() }.setOnCancelListener { file.delete() }.setPositiveButton("Use") { _, _ -> keepSkin(id, to, list[at].first, file, name) }.show()
-        }
-    }
-    private fun keepSkin(id: String, to: String, material: String, file: File, name: String) {
-        val c = closet(id); val old = c.skins.find { it.id == to }
-        if (old != null) { val gone = old.pictures[material]; old.pictures += material to file.name; files.execute { forgetShots(id); if (gone != null) File(file.parentFile, gone).delete(); runOnUiThread { drawAvatars() } } }
-        val s = old ?: Skin(file.name.substringAfterLast("-").substringBefore("."), name, mapOf(material to file.name)).also { c.skins += it }
-        keepCloset(id); if (id == active) put(worn().copy(skin = s.id)); say(if (old == null) "$name added." else "Texture added to ${s.name}.", 1800)
+        files.execute { try { val f = Painter.slim(takeTexture(uri), kind); val name = fileName(uri).ifEmpty { "Texture" }
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeFile(f.path, o); if (o.outWidth <= 0 || o.outHeight <= 0) { f.delete(); throw IllegalArgumentException("the app reads PNG, JPG, TGA and WebP") }
+            val file = File(File(filesDir, "avatars"), "$id-skin-${java.lang.Long.toString(System.currentTimeMillis(), 36)}.img"); if (!f.renameTo(file)) { f.copyTo(file, true); f.delete() }
+            runOnUiThread { say("", 0); val c = closet(id); val s = if (skin.isEmpty()) c.original else c.skins.find { it.id == skin }
+                if (isFinishing || isDestroyed || s == null || avatars.none { it.id == id }) { files.execute { file.delete() }; return@runOnUiThread }
+                c.names[file.name] = name; setSlot(id, s, Slots.of(material, kind), file.name); say("$name is in place.", 1800) }
+        } catch (e: Throwable) { runOnUiThread { say("Could not use this texture: ${e.message}", 5000) } } }
     }
 
     // Small round pictures of an avatar in a style, drawn once and kept as files.
     private val shots = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private val wholes = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private val asked = java.util.Collections.synchronizedSet(HashSet<String>())
-    private fun shotKey(id: String, w: Worn) = "$id\t${w.skin}\t${w.off.sorted().joinToString("\t")}" + w.shapes.toSortedMap().entries.joinToString("") { "\n${it.key}=${it.value}" }
+    private fun shotKey(id: String, w: Worn) = "$id\t${closet(id).skin(w.skin).let { s -> "${s.id} ${s.bare} ${s.pictures.toSortedMap()}" }}\t${w.off.sorted().joinToString("\t")}" + w.shapes.toSortedMap().entries.joinToString("") { "\n${it.key}=${it.value}" }
     private fun shotFile(id: String, k: String) = File(File(filesDir, "avatars"), "$id-look-${java.util.UUID.nameUUIDFromBytes(k.toByteArray())}.png")
-    private fun shot(id: String, w: Worn) = if (w == Worn()) faces[id] else shots[shotKey(id, w)]
+    /** Nothing is changed, so the picture made when the avatar was added fits. */
+    private fun untouched(id: String, w: Worn) = w == Worn() && closet(id).original.pictures.isEmpty()
+    private fun shot(id: String, w: Worn) = if (untouched(id, w)) faces[id] else shots[shotKey(id, w)]
     private val redraw = Runnable { if (active.isNotEmpty() && (current == null || paused)) { if (shot(active, worn()) != null) drawAvatars() else shoot(active, listOf(worn())); tidyShots(active) } }
     /** Every place of a slider has a picture of its own, so only those of saved looks, skins and what is on now are kept. */
     private fun tidyShots(id: String) {
-        val keep = (closet(id).looks.map { it.worn } + closet(id).skins.map { Worn(it.id) } + worn(id) + savedWorn(id)).map { shotKey(id, it) }.toSet()
+        val keep = (closet(id).looks.map { it.worn } + Worn() + closet(id).skins.map { Worn(it.id) } + worn(id) + savedWorn(id)).map { shotKey(id, it) }.toSet()
         files.execute {
             for (m in listOf(shots, wholes)) m.keys.removeAll { it.startsWith("$id\t") && it !in keep }
             synchronized(asked) { asked.removeAll { it.startsWith("$id\t") && it !in keep } }
@@ -1285,7 +1320,7 @@ class MainActivity : ComponentActivity() {
     }
     /** Draws the ones that are missing; the screen shows them once they are ready. */
     private fun shoot(id: String, wanted: List<Worn>) {
-        val jobs = wanted.filter { it != Worn() && asked.add(shotKey(id, it)) }.map { shotKey(id, it) to wear(id, it) }
+        val jobs = wanted.filter { !untouched(id, it) && asked.add(shotKey(id, it)) }.map { shotKey(id, it) to wear(id, it) }
         if (jobs.isEmpty()) return
         files.execute {
             var a: Avatar? = null

@@ -23,7 +23,7 @@ class Painter {
     var tight = false
     private val box = Box(); private var layerW = 0; private var layerH = 0
     private val fbo = IntArray(2); private val rbo = IntArray(2); private val into = IntArray(1)
-    private class Mesh(val vao: Int, val points: Int, val count: Int, val part: Avatar.Part) { var texture = 0 }
+    private class Mesh(val vao: Int, val points: Int, val count: Int, val part: Avatar.Part) { /** Colour, normal and glow; 0 for none. */ val textures = IntArray(3); var base = part.colour; var lit = part.glowColour }
     private var meshes = emptyList<Mesh>()
     private var avatar: Avatar? = null
     private var worn: Wear? = null // what the pictures below belong to
@@ -96,17 +96,19 @@ class Painter {
             G.glUniform3fv(G.glGetUniformLocation(headP, "uTint"), 1, look.tint, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uSun"), 1, look.sun, 0)
             G.glUniform1f(G.glGetUniformLocation(headP, "uColour"), look.colour); G.glUniform1f(G.glGetUniformLocation(headP, "uShade"), look.shade)
             G.glUniform1f(G.glGetUniformLocation(headP, "uDynamic"), look.dynamic); G.glUniform3fv(G.glGetUniformLocation(headP, "uShine"), 4, look.shine, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uGlow"), 3, look.glow, 0)
-            G.glUniform1i(G.glGetUniformLocation(headP, "map"), 0); G.glActiveTexture(G.GL_TEXTURE0)
+            for ((i, n) in listOf("map", "mapNormal", "mapGlow").withIndex()) G.glUniform1i(G.glGetUniformLocation(headP, n), i)
             for (m in meshes) {
                 if (wear != null && m.part.name in wear.off) continue
                 // Surfaces made to be seen from one side only have hidden insides that would show through, such as behind the eyelids.
                 if (m.part.both) G.glDisable(G.GL_CULL_FACE) else G.glEnable(G.GL_CULL_FACE)
                 G.glBindVertexArray(m.vao); G.glBindBuffer(G.GL_ARRAY_BUFFER, m.points)
                 G.glBufferData(G.GL_ARRAY_BUFFER, m.part.count * 24, m.part.out, G.GL_STREAM_DRAW)
-                G.glBindTexture(G.GL_TEXTURE_2D, m.texture); G.glUniform4fv(G.glGetUniformLocation(headP, "base"), 1, m.part.colour, 0); G.glUniform1f(G.glGetUniformLocation(headP, "uHoles"), if (m.part.holes) .4f else 0f)
+                for (i in 0..2) { G.glActiveTexture(G.GL_TEXTURE0 + i); G.glBindTexture(G.GL_TEXTURE_2D, m.textures[i]) }
+                G.glUniform1f(G.glGetUniformLocation(headP, "uDetail"), if (m.textures[1] != 0) look.detail else 0f); val l = if (m.textures[2] != 0) look.lit else 0f; G.glUniform3f(G.glGetUniformLocation(headP, "uLit"), m.lit[0] * l, m.lit[1] * l, m.lit[2] * l)
+                G.glUniform4fv(G.glGetUniformLocation(headP, "base"), 1, m.base, 0); G.glUniform1f(G.glGetUniformLocation(headP, "uHoles"), if (m.part.holes) .4f else 0f)
                 G.glDrawElements(G.GL_TRIANGLES, m.count, G.GL_UNSIGNED_INT, 0)
             }
-            G.glBindVertexArray(0)
+            G.glBindVertexArray(0); for (i in 2 downTo 0) { G.glActiveTexture(G.GL_TEXTURE0 + i); G.glBindTexture(G.GL_TEXTURE_2D, 0) }
         }
         G.glDisable(G.GL_DEPTH_TEST); G.glDisable(G.GL_CULL_FACE)
         G.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, fbo[0]); G.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, fbo[1])
@@ -154,17 +156,25 @@ class Painter {
 
     /** Loads the pictures of the pieces that are on, and lets go of those no longer needed first, because a large one takes 85 MB. */
     private fun dress(a: Avatar, wear: Wear) {
-        val need = meshes.filter { it.part.name !in wear.off }.associateWith { wear.pictures[it.part.material] ?: "#${it.part.image}" }
-        for (k in pictures.keys - need.values.toSet()) G.glDeleteTextures(1, intArrayOf(pictures.remove(k)!!), 0)
-        for ((m, k) in need) m.texture = pictures.getOrPut(k) { load(a.images.getOrNull(m.part.image), if (k.startsWith("#")) null else k) }
+        val need = meshes.filter { it.part.name !in wear.off }.associateWith { m -> Slots.all.map { k ->
+            val chosen = wear.pictures[Slots.of(m.part.material, k)]; val own = m.part.image(k)
+            if (k == Slots.COLOUR) m.base = if (chosen == null && !wear.bare || !chosen.isNullOrEmpty() && own >= 0) m.part.colour else if (chosen.isNullOrEmpty()) GREY else WHITE
+            if (k == Slots.GLOW) m.lit = if (chosen == null) m.part.glowColour else WHITE
+            when { !chosen.isNullOrEmpty() -> "$k $chosen"; chosen == null && !wear.bare && own >= 0 -> "$k #$own"; k == Slots.COLOUR -> "$k #-1"; else -> "" } } }
+        for (k in pictures.keys - need.values.flatten().toSet()) G.glDeleteTextures(1, intArrayOf(pictures.remove(k)!!), 0)
+        for ((m, keys) in need) keys.forEachIndexed { i, k -> m.textures[i] = if (k.isEmpty()) 0 else pictures.getOrPut(k) { val kind = Slots.all[i]; val from = k.substring(kind.length + 1); load(kind, a.images.getOrNull(m.part.image(kind)), if (from.startsWith("#")) null else from) } }
     }
-    private fun load(image: ByteArray?, file: String?): Int {
+    private fun load(kind: String, image: ByteArray?, file: String?): Int {
+        val most = Slots.most(kind)
+        val b = file?.let { f -> small(most) { BitmapFactory.decodeFile(f, it) } } ?: image?.let { i -> small(most) { BitmapFactory.decodeByteArray(i, 0, i.size, it) } }
+            ?: if (kind == Slots.COLOUR) Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) } else return 0
         val t = texture(true); G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_S, G.GL_REPEAT); G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_T, G.GL_REPEAT)
-        fun open(how: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; how(o)
-            return how(BitmapFactory.Options().apply { inScaled = false; inPremultiplied = false; inSampleSize = 1; while (max(o.outWidth, o.outHeight) / inSampleSize > 4096) inSampleSize *= 2 })
+        if (kind == Slots.NORMAL) { // only two of its three numbers are needed, which halves the memory
+            val px = ByteBuffer.allocateDirect(b.width * b.height * 2); val row = IntArray(b.width); val out = ByteArray(b.width * 2)
+            for (y in 0 until b.height) { b.getPixels(row, 0, b.width, 0, y, b.width, 1); for (x in row.indices) { out[x * 2] = (row[x] shr 16).toByte(); out[x * 2 + 1] = (row[x] shr 8).toByte() }; px.put(out) }
+            px.position(0); G.glPixelStorei(G.GL_UNPACK_ALIGNMENT, 1); G.glTexImage2D(G.GL_TEXTURE_2D, 0, G.GL_RG8, b.width, b.height, 0, G.GL_RG, G.GL_UNSIGNED_BYTE, px); G.glPixelStorei(G.GL_UNPACK_ALIGNMENT, 4)
+            G.glGenerateMipmap(G.GL_TEXTURE_2D); b.recycle(); return t
         }
-        val b = file?.let { f -> open { BitmapFactory.decodeFile(f, it) } } ?: image?.let { i -> open { BitmapFactory.decodeByteArray(i, 0, i.size, it) } } ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
         // Uploaded by hand because Android refuses pictures whose colours are not premultiplied.
         val px = ByteBuffer.allocateDirect(b.width * b.height * 4).order(ByteOrder.nativeOrder()); val argb = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
         argb.copyPixelsToBuffer(px); px.position(0)
@@ -186,5 +196,21 @@ class Painter {
         }
         G.glLinkProgram(p); val ok = IntArray(1); G.glGetProgramiv(p, G.GL_LINK_STATUS, ok, 0); check(ok[0] != 0) { "shader: " + G.glGetProgramInfoLog(p) }
         return p
+    }
+    companion object {
+        private val WHITE = floatArrayOf(1f, 1f, 1f, 1f); private val GREY = floatArrayOf(.72f, .72f, .72f, 1f)
+        /** Opens a picture with at most this many pixels on its longest side. Its colours stay as they are in the file, also where it is transparent. */
+        fun small(most: Int, how: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; how(o)
+            return how(BitmapFactory.Options().apply { inScaled = false; inPremultiplied = false; inSampleSize = 1; while (max(o.outWidth, o.outHeight) / inSampleSize > most) inSampleSize *= 2 })
+        }
+        /** Writes a smaller copy of a texture file that has more detail than the app uses for this slot, so that it takes less room and opens faster. Returns the file itself if it is small enough. */
+        fun slim(f: java.io.File, kind: String): java.io.File {
+            val most = Slots.most(kind); if (kind == Slots.COLOUR) return f
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(f.path, o); if (max(o.outWidth, o.outHeight) <= most) return f
+            val b = small(most * 2) { BitmapFactory.decodeFile(f.path, it) } ?: return f; b.setHasAlpha(false) // otherwise Android would not scale it
+            val k = most / max(b.width, b.height).toFloat(); val s = if (k < 1) Bitmap.createScaledBitmap(b, max(1, (b.width * k).toInt()), max(1, (b.height * k).toInt()), true) else b
+            val to = java.io.File(f.path + ".small"); to.outputStream().use { s.compress(Bitmap.CompressFormat.PNG, 100, it) }; if (s !== b) s.recycle(); b.recycle(); f.delete(); return to
+        }
     }
 }
