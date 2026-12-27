@@ -155,6 +155,15 @@ def tap(name, nodes, hold=False, pause=1.5):
     time.sleep(pause)
 
 
+def reach(name, nodes):
+    """Scrolls the list of a panel with textures until this slot is in view, first down, then up."""
+    for way in (-1, -1, -1, 1, 1, 1, 1):
+        if look(name, nodes): return nodes
+        row = next(n for n in nodes if n['content-desc'].startswith(('Colour of ', 'Normal of ')))['box']; y = (row[1] + row[3]) // 2
+        shell(f'input swipe 60 {y} 60 {y + way * 170} 600'); time.sleep(1.5); nodes = screen()
+    need(look(name, nodes), f'"{name}" is not in the list'); return nodes
+
+
 def ready(avatar='Avatar: *'):
     """Waits until the camera picture is there and an avatar is loaded. Returns the main screen; its buttons never move."""
     nodes = wait_for(avatar, 'Fit', seconds=60)
@@ -1151,10 +1160,10 @@ def test20():
     doing('adding a skin')
     adb('push', '/tmp/skin.png', f'{FILES}/colour.png')  # what the app takes for a colour slot in this test, instead of opening Android's file window
     start(demo=True, skin=True); home = ready()
-    nodes = panel('Skins', home, 'New', 'Original, in use', "Colour of Body, from the avatar's file", 'Normal of Body, empty', "Colour of Frame, from the avatar's file"); picture('20e-slots')
+    nodes = panel('Skins', home, 'New', 'Original, in use', "Colour of Body, from the avatar's file", 'Normal of Body, empty'); picture('20e-slots'); reach("Colour of Frame, from the avatar's file", nodes); nodes = reach("Colour of Body, from the avatar's file", screen())
     tap('New', nodes); nodes = wait_for('New skin', 'Empty', 'Copy of Original'); tap('Copy of Original', nodes, pause=3); nodes = wait_for('Original copy, in use', "Colour of Body, from the avatar's file")
     tap("Colour of Body, from the avatar's file", nodes); tap('Choose another file', wait_for('Choose another file', 'Remove'), pause=4)
-    nodes = wait_for('Colour of Body, colour.png', "Colour of Frame, from the avatar's file"); tap('Close', nodes)
+    nodes = wait_for('Colour of Body, colour.png'); nodes = reach("Colour of Frame, from the avatar's file", nodes); tap('Close', nodes)
     home = ready(); check(picture('20f-skin'), 'blue', False)
     doing('saving a look')
     nodes = panel('Looks', home, 'Save this', 'Hold a look to rename or remove it.'); tap('Save this', nodes, pause=4)
@@ -1281,7 +1290,8 @@ def test22():
     tap('Close', nodes, pause=2); nodes, many = avatars(ready()); need(many == 1, f'there are {many} avatars called Test avatar instead of 1', 'nothing was added'); tap('Close', nodes)
     doing('adding a VRM file, which holds its textures')
     bring('avatar.vrm'); nodes = wait_for('Test avatar was added', 'OK', seconds=90); tap('OK', nodes, pause=3); nodes = wait_for('Size, exact number', 'Close'); tap('Close', nodes); time.sleep(3); check(picture('22g-from-vrm'))
-    tap('Style', ready()); tap('Skins', wait_for('Looks', 'Skins', 'Close'), pause=2); nodes = wait_for("Colour of Head Mat, from the avatar's file", "Normal of Head Mat, from the avatar's file", 'Glow of Head Mat, empty', "Glow of Frame, from the avatar's file"); picture('22g2-vrm-slots')
+    tap('Style', ready()); tap('Skins', wait_for('Looks', 'Skins', 'Close'), pause=2); nodes = wait_for('Original, in use'); picture('22g2-vrm-slots')
+    for slot in ("Glow of Frame, from the avatar's file", "Colour of Head Mat, from the avatar's file", "Normal of Head Mat, from the avatar's file", 'Glow of Head Mat, empty'): nodes = reach(slot, nodes)
     say('  ✓ the VRM brought its normal and glow textures'); tap('Close', nodes)
     nodes, many = avatars(ready()); time.sleep(3); picture('22h-avatars'); need(many == 2, f'there are {many} avatars called Test avatar instead of 2', 'both avatars are in the list')
     shell(f'rm -f {FILES}/Test_*')
@@ -1294,7 +1304,7 @@ def test23():
     from PIL import Image
     subprocess.run([sys.executable, 'tools/make_test_head.py', '/tmp/style.glb', '/tmp/skin.png'], check=True, timeout=60)
     subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/photo.jpg'], check=True, timeout=120)
-    x = np.arange(512) // 32 % 2; a = np.zeros((512, 512, 3), np.uint8); a[..., 0] = np.where(x, 215, 40); a[..., 1] = 128; a[..., 2] = 200  # upright ribs that lean left and right
+    x = np.arange(512) // 32 % 2; a = np.zeros((512, 512, 3), np.uint8); a[..., 0] = 128; a[..., 1] = np.where(x, 215, 40).reshape(-1, 1); a[..., 2] = 200  # ribs that lean up and down, because the light comes from above
     Image.fromarray(a).save('/tmp/normal.png'); a[:] = (0, 150, 0); Image.fromarray(a).save('/tmp/glow.png')
     start(demo=True, wait=0); use('Avatar 1', ready())
     adb('push', '/tmp/style.glb', f'{FILES}/head.glb'); adb('push', '/tmp/photo.jpg', f'{FILES}/photo.jpg'); adb('push', '/tmp/skin.png', f'{FILES}/colour.png')
@@ -1312,7 +1322,8 @@ def test23():
         if look('Close', nodes): tap('Close', nodes); nodes = wait_for(button)
         tap(button, nodes); tap(tab, wait_for(tab, 'Close'), pause=2); return wait_for(tab, 'Close', *more)
     def enter(name, value, nodes):
-        tap(f'{name}, exact number', nodes); shell(f'input text {value}'); time.sleep(1); shell('input keyevent 66'); time.sleep(2.5); return wait_for(f'{name}, exact number', 'Close')
+        tap(f'{name}, exact number', nodes); shell(f'input text {value}'); time.sleep(1); shell('input keyevent 66'); time.sleep(2.5)
+        tap('Shading', wait_for('Shading')); return wait_for(f'{name}, exact number', 'Close')  # after a key, Android marks a view with a light veil until the next touch
     nodes = panel('Style', 'Skins', 'New', 'Original*')
     if not look('Original, in use', nodes): tap('Original', nodes, pause=3); nodes = wait_for('Original, in use')
     nodes = wait_for("Colour of Body, from the avatar's file", 'Normal of Body, empty', 'Glow of Body, empty'); plain = shot('23a-plain')
@@ -1329,7 +1340,7 @@ def test23():
     need(apart(copy, plain) < apart(ribs, plain) / 3, 'the removed texture still shows', 'the copy has lost the texture')
     tap('Original', nodes, pause=3); nodes = wait_for('Original, in use', 'Normal of Body, normal.png'); back = shot('23e-original'); need(apart(back, ribs) < apart(ribs, plain) / 3, 'the Original lost its texture too', 'the Original still has it')
     doing('making an empty skin with a glow')
-    tap('New', nodes); tap('Empty', wait_for('Empty', 'Copy of Original'), pause=3); nodes = wait_for('Skin, in use', 'Colour of Body, empty', 'Normal of Body, empty', 'Glow of Body, empty', 'Colour of Frame, empty'); grey = shot('23f-empty')
+    tap('New', nodes); tap('Empty', wait_for('Empty', 'Copy of Original'), pause=3); nodes = wait_for('Skin, in use', 'Colour of Body, empty', 'Normal of Body, empty', 'Glow of Body, empty'); reach('Colour of Frame, empty', nodes); nodes = reach('Glow of Body, empty', screen()); grey = shot('23f-empty')
     tap('Glow of Body, empty', nodes, pause=4); nodes = wait_for('Glow of Body, glow.png', 'Colour of Body, empty'); glow = shot('23g-glow'); need(green(glow) > green(grey) + 4, f'the glow does not show ({green(grey):.1f} and {green(glow):.1f})', 'the head glows green')
     nodes = enter('Glow', 0, panel('Light', 'Shading', 'Glow, exact number')); need(green(shot('23h-glow-0')) < green(grey) + 1.5, 'the glow is still there at 0', 'at 0 the glow is gone'); nodes = enter('Glow', 100, nodes)
     doing('saving the picture')

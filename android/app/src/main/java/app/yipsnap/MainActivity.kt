@@ -389,7 +389,7 @@ class MainActivity : ComponentActivity() {
             if (opened == "cam") foot = if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp."
             if (opened == "set" || opened == "cam" || opened == "style") options(tab, body)
             for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (tab == "Looks") "Hold a look to rename or remove it." else if (trial != null) "Only for this ${fileKind()}" else if (tab == "Skins" && closet().skins.isNotEmpty()) "Hold a skin to rename or remove it." else "Saved for ${a.name}" }
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (tab == "Looks") "Hold a look to rename or remove it." else if (trial != null) (if (tab == "Skins") "Textures are kept, the chosen skin only for this ${fileKind()}" else "Only for this ${fileKind()}") else if (tab == "Skins" && closet().skins.isNotEmpty()) "Hold a skin to rename or remove it." else "Saved for ${a.name}" }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         if (foot.isNotEmpty()) sheet.addView(label(foot, 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), dp(3), dp(6), 0) }, LinearLayout.LayoutParams(-1, -2))
@@ -561,18 +561,18 @@ class MainActivity : ComponentActivity() {
     private var stripAt = 0; private var stripOn = "" // how far the row below is scrolled, and what was in use in it
     /** The same in one row that scrolls sideways, so that what comes below stays in view. */
     private fun strip(body: LinearLayout, list: List<Item>) {
-        val row = LinearLayout(this); for (i in list) row.addView(round(i, 58), LinearLayout.LayoutParams(dp(70), -2)); val on = list.indexOfFirst { it.on }; val key = "$active $on ${list.size}"
+        val row = LinearLayout(this); for (i in list) row.addView(round(i, 48).apply { setPadding(dp(3), dp(2), dp(3), dp(2)) }, LinearLayout.LayoutParams(dp(70), -2)); val on = list.indexOfFirst { it.on }; val key = "$active $on ${list.size}"
         body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row)
             post { scrollTo(stripAt, 0); if (key != stripOn) { stripOn = key; val x = dp(70) * maxOf(0, on); if (x < scrollX || x + dp(70) > scrollX + width) scrollTo(x + dp(70) - width, 0) }; stripAt = scrollX; setOnScrollChangeListener { _, x, _, _, _ -> stripAt = x } } })
     }
     /** A part of the avatar with its three slots for textures: orange with a texture, dashed without. `has` tells what is in a slot, or null. */
-    private fun slotRow(name: String, more: String, has: (String) -> String?, act: (String) -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(6), dp(4), dp(6))
-        addView(LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; addView(label(name, 15f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-            if (more.isNotEmpty()) addView(label(more, 13f, 400).shadowed().apply { alpha = .8f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(dp(8), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)) })
-        addView(LinearLayout(context).apply { for (k in Slots.all) { val file = has(k); val title = kindName(k)
-            addView(label(title, 14f, 600).apply { gravity = Gravity.CENTER; isFocusable = true; contentDescription = "$title of $name, ${file ?: "empty"}"; if (file != null) setTextColor(Style.dark) else shadowed(); asButton()
-                background = if (file != null) Style.box(Style.accent, dp(19).toFloat()) else android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(40, 0, 0, 0)); cornerRadius = dp(19).toFloat(); setStroke(dp(1.5), Color.argb(190, 255, 255, 255), dp(5).toFloat(), dp(4).toFloat()) }, null)
-                setOnClickListener { act(k) } }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(3), dp(4), dp(3), 0) }) } }) }
+    private fun slotRow(name: String, more: String, has: (String) -> String?, act: (String) -> Unit) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(46); setPadding(dp(4), dp(3), 0, dp(3))
+        addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(name, 15f, 600).shadowed().apply { maxLines = if (more.isEmpty()) 2 else 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            if (more.isNotEmpty()) addView(label(more, 12f, 400).shadowed().apply { alpha = .8f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }) }, LinearLayout.LayoutParams(0, -2, 1f))
+        for (k in Slots.all) { val file = has(k); val title = kindName(k)
+            addView(label(title, 14f, 600).apply { gravity = Gravity.CENTER; isFocusable = true; setPadding(dp(10), 0, dp(10), 0); contentDescription = "$title of $name, ${file ?: "empty"}"; if (file != null) setTextColor(Style.dark) else shadowed(); asButton()
+                background = if (file != null) Style.box(Style.accent, dp(18).toFloat()) else android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(40, 0, 0, 0)); cornerRadius = dp(18).toFloat(); setStroke(dp(1.5), Color.argb(190, 255, 255, 255), dp(5).toFloat(), dp(4).toFloat()) }, null)
+                setOnClickListener { act(k) } }, LinearLayout.LayoutParams(-2, dp(38)).apply { marginStart = dp(5) }) } }
     private fun kindName(kind: String) = kind.replaceFirstChar { it.uppercase() }
 
     // ---------- your gallery ----------
