@@ -1349,7 +1349,10 @@ def test23():
     a = np.asarray(p.convert('RGB')).astype(int); part = float(((a[..., 1] - a[..., 0] > 60) & (a[..., 1] - a[..., 2] > 60)).mean() * 100); need(part > 2, f'the saved picture has no glow ({part:.1f} % green)', 'the saved picture has the glow')
     nodes = wait_for('Picture saved', 'Only this picture', seconds=40); tap('Only this picture', nodes); closed()
     doing('removing the empty skin after a restart')
-    start(demo=True); ready('Avatar: Avatar 1. Change'); nodes = panel('Style', 'Skins', 'Original, in use', 'Normal of Body, normal.png'); picture('23j-after-a-restart')
+    start(demo=True); ready('Avatar: Avatar 1. Change'); nodes = panel('Style', 'Skins', 'Original*')
+    need(not look('Skin, in use', nodes), 'the skin chosen only for the picture is still on', 'the avatar wears what it had on before the picture')
+    if not look('Original, in use', nodes): tap('Original', nodes, pause=3)
+    nodes = wait_for('Original, in use', 'Normal of Body, normal.png'); picture('23j-after-a-restart')
     if not look('Skin', nodes):  # the row scrolls sideways
         a, b, c, d = look('Original, in use', nodes)['box']; shell(f'input swipe {c + 100} {(b + d) // 2} {a - 60} {(b + d) // 2} 500'); time.sleep(2); nodes = wait_for('Skin')
     tap('Skin', nodes, hold=True); tap('Remove', wait_for('Rename', 'Remove')); nodes = wait_for('Remove Skin?'); tap('Remove' if look('Remove', nodes) else 'REMOVE', nodes, pause=3); nodes = wait_for('Normal of Body, normal.png'); need(not look('Skin', nodes), 'the skin is still there', 'the skin is gone, the others stayed')
