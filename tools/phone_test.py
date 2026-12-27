@@ -961,11 +961,16 @@ def test17():
     before, after = {**numbers(first), **numbers(end)}, {**numbers(end), **numbers(top)}
     need(len(before) == 5 and before == after, f'scrolling moved a slider: {before} before, {after} after', 'no slider moved')
     doing('swiping over a slider in a short list')
-    tap('Eyes', top)
-    first = wait_for('Blink', 'Close')
-    swipe('Squint', first, -1); swipe('Blink', first, 1)
+    tap('Brows', top)
+    first = wait_for('Brows up', 'Close')
+    swipe('Brows down', first, -1); swipe('Brows up', first, 1)
     after = screen()
     need(look('Close', after) and numbers(after) == numbers(first), f'swiping moved a slider: {numbers(first)} before, {numbers(after)} after', 'no slider moved in a short list either')
+    doing('finding the slider for turning the eyes')
+    tap('Eyes', after)
+    first = wait_for('Blink', 'Close'); swipe('Squint', first, -1)
+    end = screen(); picture('17c-eye-turn')
+    need(numbers(end).get('Eye turn, exact number', '').startswith('100'), f'Eye turn is missing or not at 100: {numbers(end)}', 'Eye turn is there and stands at 100')
     return f'{len(tops)} tabs with one size, scrolling moves no slider'
 
 

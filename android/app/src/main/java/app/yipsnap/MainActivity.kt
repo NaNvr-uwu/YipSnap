@@ -120,7 +120,8 @@ class MainActivity : ComponentActivity() {
         if (demo && f.head == null) { // moves the head by itself, for testing without a face
             val t = SystemClock.elapsedRealtime() / 1000f
             f.head = M4.move(M4.mul(M4.rotY(.3f * sin(t)), M4.rotZ(.12f * sin(t * 1.3f))), 0f, -3f, -60f)
-            f.raw = mapOf("jawOpen" to .35f + .3f * sin(t * 3), "mouthSmileLeft" to .6f, "mouthSmileRight" to .6f)
+            val look = .05f + .3f * kotlin.math.abs(sin(t)) / Aim.FULL; val left = sin(t) < 0 // the eyes stay on the camera
+            f.raw = mapOf("jawOpen" to .35f + .3f * sin(t * 3), "mouthSmileLeft" to .6f, "mouthSmileRight" to .6f, (if (left) "eyeLookOutLeft" else "eyeLookInLeft") to look, (if (left) "eyeLookInRight" else "eyeLookOutRight") to look)
         }
         newest = f.taken; newestFront = f.mirror
         val r = f.raw
@@ -179,7 +180,7 @@ class MainActivity : ComponentActivity() {
 
     private val panels = linkedMapOf(
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
-        "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
+        "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint", "x-gaze"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
         "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
         "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList(), "Shape" to emptyList()),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),

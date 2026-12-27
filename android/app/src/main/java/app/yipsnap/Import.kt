@@ -366,19 +366,30 @@ class Import private constructor(file: ByteBuffer, done: (Int, Float) -> Unit) {
             Piece(p.name, p.surface, pos, nor, p.uv, p.tri, IntArray(p.joint.size) { number[p.joint[it]] }, p.weight, p.shapes.onEach { (_, s) -> for (i in s.d.indices step 3) turned(s.d, i, s.d, 1f) }) }
     }
 
-    /** Many avatars turn their eyes with bones. The app moves shapes only, so the turned eyes are written down as shapes. */
+    /** Many avatars turn their eyes with bones. The app moves shapes only, so the turned eyes are written down as shapes. Often there are shapes for looking around as well, but only for the lids; then both become one. */
     private fun gaze(cut: List<Piece>, have: Set<String>): List<Piece> {
-        if (left.isEmpty() || have.any { it.startsWith("eyeLook") }) return cut
+        if (left.isEmpty()) return cut
         val names = nodes.map { it.first }; val l = nodes[names.indexOf("eyeL")].second; val r = nodes[names.indexOf("eyeR")].second
         val eyeNodes = listOf(left to l, right to r).map { (bones, at) -> bones.map { "b " + body.joints[it].name }.toSet() to at }
+        val holds = eyeNodes.map { (bones, _) -> nodes.indices.filter { nodes[it].first in bones }.toSet() }
+        fun held(p: Piece, i: Int, hold: Set<Int>): Float { var w = 0f; for (k in 0..3) if (p.joint[i * 4 + k] in hold) w += p.weight[i * 4 + k]; return w }
+        // Shapes that already move the eyes themselves by more than half a millimetre stay as they are.
+        val done = listOf("Left", "Right").zip(holds).flatMap { (side, hold) -> have.filter { n -> n.startsWith("eyeLook") && n.endsWith(side) && cut.any { p -> p.shapes[n]?.let { s -> s.at.indices.any { i -> abs(s.d[i * 3]) + abs(s.d[i * 3 + 1]) + abs(s.d[i * 3 + 2]) > .0005f && held(p, s.at[i], hold) > .5f } } == true } } }.toSet()
         return cut.map { p -> val out = LinkedHashMap(p.shapes)
-            for ((side, eye) in listOf("Left", "Right").zip(eyeNodes)) { val (bones, at) = eye; val hold = nodes.indices.filter { nodes[it].first in bones }.toSet()
-                val hit = (0 until p.pos.size / 3).mapNotNull { i -> var w = 0f; for (k in 0..3) if (p.joint[i * 4 + k] in hold) w += p.weight[i * 4 + k]; if (w > .01f) i to w else null }; if (hit.isEmpty()) continue
+            for ((side, eye) in listOf("Left", "Right").zip(eyeNodes.zip(holds))) { val at = eye.first.second; val hold = eye.second
+                val hit = (0 until p.pos.size / 3).mapNotNull { i -> val w = held(p, i, hold); if (w > .01f) i to w else null }; if (hit.isEmpty()) continue
                 val a = 15 * PI.toFloat() / 180; val b = 12 * PI.toFloat() / 180
                 for ((n, m) in listOf("eyeLookUp" to M4.rotX(b), "eyeLookDown" to M4.rotX(-b), "eyeLookOut" to M4.rotY(if (side == "Left") a else -a), "eyeLookIn" to M4.rotY(if (side == "Left") -a else a))) {
+                    if (n + side in done) continue
                     val d = FloatArray(hit.size * 3); hit.forEachIndexed { q, (i, w) -> val x = p.pos[i * 3] - at[0]; val y = p.pos[i * 3 + 1] - at[1]; val z = p.pos[i * 3 + 2] - at[2]; val t = M4.point(m, x, y, z); d[q * 3] = (t[0] - x) * w; d[q * 3 + 1] = (t[1] - y) * w; d[q * 3 + 2] = (t[2] - z) * w }
-                    out[n + side] = Shape(IntArray(hit.size) { hit[it].first }, d) } }
+                    val now = Shape(IntArray(hit.size) { hit[it].first }, d); out[n + side] = p.shapes[n + side]?.let { both(it, now) } ?: now } }
             Piece(p.name, p.surface, p.pos, p.nor, p.uv, p.tri, p.joint, p.weight, out) }
+    }
+
+    private fun both(a: Shape, b: Shape): Shape {
+        val sum = java.util.TreeMap<Int, FloatArray>()
+        for (s in listOf(a, b)) for (i in s.at.indices) { val t = sum.getOrPut(s.at[i]) { FloatArray(3) }; for (c in 0..2) t[c] += s.d[i * 3 + c] }
+        return Shape(sum.keys.toIntArray(), sum.values.flatMap { it.asList() }.toFloatArray())
     }
 
     /** Writes all points to `file` and keeps only the notes on where they are. */

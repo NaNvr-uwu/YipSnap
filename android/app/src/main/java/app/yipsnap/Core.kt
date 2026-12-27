@@ -6,6 +6,8 @@ import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
@@ -101,7 +103,7 @@ object Settings {
         // Each is also a ceiling: at 60 an expression never goes past 60% of what the avatar can do.
         FINE to listOf(
             Slider("x-raise", "Brows up", 0f, 150f, 100f), Slider("x-lower", "Brows down", 0f, 150f, 100f), Slider("x-blink", "Blink", 50f, 150f, 100f),
-            Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
+            Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-gaze", "Eye turn", 0f, 200f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
             Slider("x-smile", "Smile", 0f, 150f, 100f), Slider("x-frown", "Frown", 0f, 150f, 100f), Slider("x-pucker", "Pucker", 0f, 150f, 80f),
             Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f),
             Slider("x-angry", "Angry mood", 0f, 150f, 100f), Slider("x-sad", "Sad mood", 0f, 150f, 100f)),
@@ -356,6 +358,16 @@ object Face {
         for ((k, x) in v.entries.toList()) fine[k.removeSuffix("Left").removeSuffix("Right")]?.let { v[k] = (x * Settings[it] / 100).coerceIn(0f, 1f) }
     }
 
+    /** Sideways the scores grow evenly with the angle of the eye, up to about 30 degrees, so they are taken as they come: 1 stands for Aim.FULL, and the avatar knows how far that is for its own eyes.
+     *  Up and down they do not, so there they stay a share of what the avatar can do. */
+    private fun gaze(raw: Map<String, Float>, v: HashMap<String, Float>) {
+        val k = Settings["x-gaze"] / 100
+        for (s in arrayOf("Left", "Right")) {
+            for (n in arrayOf("eyeLookIn$s", "eyeLookOut$s")) raw[n]?.let { v[n] = max(0f, it - .05f) * k }
+            for (n in arrayOf("eyeLookUp$s", "eyeLookDown$s")) v[n]?.let { v[n] = min(1f, it * k) }
+        }
+    }
+
     /** `talk` says from 0 to 1 whether the mouth was open a moment ago, which tells an M from a resting mouth. */
     fun shape(raw: Map<String, Float>, talk: Float = 0f, swing: Float = 0f, sound: Sound? = null): HashMap<String, Float> {
         val v = HashMap<String, Float>(raw.size * 2); val calm = calm; val most = most
@@ -387,6 +399,7 @@ object Face {
         }
         for (k in v.keys.toList()) if (!k.startsWith("eyeLook") && !k.startsWith("eyeBlink"))
             v[k] = (g(k) * Settings[if (k.startsWith("brow")) "brows" else if (k.startsWith("eye")) "eyes" else "mouth"] / 100).coerceIn(0f, 1f)
+        gaze(raw, v)
         calmDown(v)
         if (sound != null) speak(v, sound, raw["lipGap"] ?: (g("jawOpen") * .1f))
         moods(v)
@@ -525,13 +538,96 @@ internal fun gltfNumbers(b: ByteBuffer, bin: Int, views: List<Any?>, accessor: A
 /** What an avatar has on, ready to draw: the pieces left out, by name, for a material the picture file that takes the place of its own, and how far its own shapes are moved, from 0 to 1. */
 class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap(), val shapes: Map<String, Float> = emptyMap())
 
+/** How one of the avatar's shapes for looking sideways turns the eye, found out from the way its points move. Avatars differ a lot here: one turns its eyes by 10 degrees at most, another by 40.
+ *  Real eyeballs turn around a middle, so they can be turned further than the shape goes without bulging. Flat eyes only slide, and so does this. */
+class Aim private constructor(/** The angle of the shape as it is, in radians. */ val full: Float, /** As far as it may go, so that the iris does not end up under the lid. */ var most: Float, private val middle: FloatArray?, private val axis: FloatArray) {
+    /** How much of the turn each point takes part in; below 0 for points that move in another way, such as lids. */
+    fun shares(pos: FloatArray, at: IntArray, d: FloatArray): FloatArray {
+        val c = middle ?: return FloatArray(at.size) { -1f }
+        val m = matrix(full)
+        return FloatArray(at.size) { i ->
+            val e = by(m, pos, at[i] * 3, c); var de = 0f; var ee = 0f; var dd = 0f
+            for (k in 0..2) { val x = d[i * 3 + k]; de += x * e[k]; ee += e[k] * e[k]; dd += x * x }
+            val s = if (ee > 0) de / ee else 0f; var off = 0f; for (k in 0..2) { val x = d[i * 3 + k] - s * e[k]; off += x * x }
+            if (s > .02f && s < 1.2f && off < .09f * dd) s else -1f
+        }
+    }
+    /** Moves the points in `q` as looking this far to the side does. */
+    fun turn(angle: Float, pos: FloatArray, at: IntArray, d: FloatArray, share: FloatArray, q: FloatArray) {
+        val a = min(angle, most); val w = a / full; val c = middle; val m = if (c != null) matrix(a) else null; val rest = if (c != null) min(1f, w) else w
+        for (i in at.indices) { val o = at[i] * 3; val s = share[i]
+            if (m != null && s > 0) {
+                val x = pos[o] - c!![0]; val y = pos[o + 1] - c[1]; val z = pos[o + 2] - c[2]
+                for (k in 0..2) q[o + k] += (m[k] * x + m[4 + k] * y + m[8 + k] * z - (if (k == 0) x else if (k == 1) y else z)) * s
+            } else for (k in 0..2) q[o + k] += d[i * 3 + k] * rest }
+    }
+    private fun matrix(a: Float) = sin(a / 2).let { M4.quat(axis[0] * it, axis[1] * it, axis[2] * it, cos(a / 2)) }
+    private fun by(m: FloatArray, pos: FloatArray, o: Int, c: FloatArray): FloatArray { val x = pos[o] - c[0]; val y = pos[o + 1] - c[1]; val z = pos[o + 2] - c[2]; return floatArrayOf(m[0] * x + m[4] * y + m[8] * z - x, m[1] * x + m[5] * y + m[9] * z - y, m[2] * x + m[6] * y + m[10] * z - z) }
+
+    companion object {
+        /** The angle that a tracker score of 1 stands for; measured with drawn faces whose eyes were turned by known angles. */
+        const val FULL = 36 * PI.toFloat() / 180
+
+        /** `points` are the places of the moved points and `d` how the shape moves them, `half` is half the width of the eye's opening. Null if the shape seems not to move the iris; then it stays an ordinary shape. */
+        fun of(points: FloatArray, d: FloatArray, half: Float): Aim? {
+            val n = points.size / 3; if (n < 3 || half <= 0) return null
+            fun long(i: Int) = sqrt(d[i * 3] * d[i * 3] + d[i * 3 + 1] * d[i * 3 + 1] + d[i * 3 + 2] * d[i * 3 + 2])
+            val far = FloatArray(n) { long(it) }; val top = far.max(); if (top <= 0) return null
+            turning(points, d, far, top, half)?.let { return it }
+            var side = 0f; var count = 0; for (i in 0 until n) if (far[i] > .6f * top) { side += d[i * 3]; count++ }
+            val slide = abs(side / count); if (slide < .12f * half) return null
+            val full = asin(min(.95f, slide / (.8f * half)))
+            return Aim(full, full * (ROOM * half / slide).coerceIn(1f, 2.5f), null, floatArrayOf(0f, 1f, 0f))
+        }
+        private const val ROOM = .55f // how far the middle of the iris may go, as a share of half the opening
+
+        /** Looks for one turn around one middle that explains most of the movement. The lids often move along; they are sorted out step by step. */
+        private fun turning(p: FloatArray, d: FloatArray, far: FloatArray, top: Float, half: Float): Aim? {
+            val n = far.size; val step = max(1, n / 1500); val mid = FloatArray(3); var sum = 0f
+            for (i in 0 until n step step) { sum += far[i]; for (k in 0..2) mid[k] += p[i * 3 + k] * far[i] }
+            for (k in 0..2) mid[k] /= sum
+            // For a turn by a, d = 2 tan(a / 2) · axis × (halfway point - middle), so `x` holds the axis times that, and a shift.
+            var x = DoubleArray(6); val row = DoubleArray(6)
+            for (round in 0 until 12) {
+                val a = Array(6) { DoubleArray(7) }
+                for (i in 0 until n step step) {
+                    val q = DoubleArray(3) { ((p[i * 3 + it] + d[i * 3 + it] / 2 - mid[it]) / half).toDouble() }; val e = DoubleArray(3) { (d[i * 3 + it] / half).toDouble() }
+                    var off = 0.0; if (round > 0) for (k in 0..2) { val t = e[k] - cross(x, q, k) - x[3 + k]; off += t * t }
+                    val loose = (if (round < 6) .4 else .15) * top / half; val w = far[i] / top / (1 + off / (loose * loose)).let { it * it }
+                    for (k in 0..2) { row.fill(0.0); row[(k + 1) % 3] = q[(k + 2) % 3]; row[(k + 2) % 3] = -q[(k + 1) % 3]; row[3 + k] = 1.0
+                        for (r in 0..5) { for (c in 0..5) a[r][c] += w * row[r] * row[c]; a[r][6] += w * row[r] * e[k] } }
+                }
+                x = solve(a) ?: return null
+            }
+            val size = sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]); if (size < 1e-6) return null
+            val full = 2 * atan(size / 2).toFloat(); if (full < .07f || full > 1.05f || abs(x[1]) < .6 * size) return null // from 4 to 60 degrees, and sideways
+            val axis = FloatArray(3) { (x[it] / size).toFloat() }
+            val middle = FloatArray(3) { k -> mid[k] + half * (cross(x, doubleArrayOf(x[3], x[4], x[5]), k) / (size * size)).toFloat() }
+            val sure = Aim(full, full, middle, axis); val share = sure.shares(p, IntArray(n) { it }, d); var turned = 0f; var all = 0f; var front = 0f
+            for (i in 0 until n) { all += far[i]; if (share[i] > 0) { turned += far[i]; if (share[i] > .5f) front = max(front, middle[2] - p[i * 3 + 2]) } } // the head looks along -Z
+            if (turned < .4f * all || front <= 0 || front > 4 * half) return null
+            return Aim(full, max(full, asin(min(.65f, ROOM * half / front))), middle, axis)
+        }
+        private fun cross(a: DoubleArray, b: DoubleArray, k: Int) = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3]
+        private fun solve(a: Array<DoubleArray>): DoubleArray? {
+            for (i in 0..5) a[i][i] += 1e-9
+            for (c in 0..5) {
+                val r = (c..5).maxByOrNull { abs(a[it][c]) }!!; if (abs(a[r][c]) < 1e-12) return null
+                val t = a[c]; a[c] = a[r]; a[r] = t
+                for (i in 0..5) if (i != c) { val f = a[i][c] / a[c][c]; for (k in c..6) a[i][k] -= f * a[c][k] }
+            }
+            return DoubleArray(6) { a[it][6] / a[it][it] }
+        }
+    }
+}
+
 /** A head read from a GLB file with ARKit face shapes. Moves its points on the processor, which is quick for this size. */
 class Avatar(file: ByteArray) {
     class Node(val name: String, val t: FloatArray, val r: FloatArray?, val s: FloatArray?) {
         var parent = -1; var bendX = 0f; var bendZ = 0f
         val world = FloatArray(16)
     }
-    private class Morph(val at: IntArray, val d: FloatArray)
+    private class Morph(val at: IntArray, val d: FloatArray) { var share: FloatArray? = null }
     class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "", val holes: Boolean = false) {
         internal val moved = FloatArray(pos.size)
         /** Position and normal of every point, six numbers each. */
@@ -577,6 +673,10 @@ class Avatar(file: ByteArray) {
     private val inverse: FloatArray
     private val morphs = ArrayList<Map<String, Morph>>()
     private val springs = ArrayList<Spring>()
+    /** How each of the four shapes for looking sideways turns its eye. */
+    private val aims = HashMap<String, Aim>()
+    /** How far the eyes turn sideways: with the shapes as they are, and at most, in degrees. For Copy results. */
+    fun gaze() = aims.entries.sortedBy { it.key }.joinToString(", ") { (k, a) -> "${k.removePrefix("eyeLook")} ${Math.round(a.full * 180 / PI)}° to ${Math.round(a.most * 180 / PI)}°" }.ifEmpty { "not found" }
     private val turn = FloatArray(16)
     private var turned = false
 
@@ -626,7 +726,22 @@ class Avatar(file: ByteArray) {
         val l = nodes.find { it.name.replace(".", "") == "eyeL" }; val r = nodes.find { it.name.replace(".", "") == "eyeR" }
         for (i in 0..2) eye[i] = if (l != null && r != null) (l.world[12 + i] + r.world[12 + i]) / 2 else floatArrayOf(0f, .128f, -.02f)[i]
         for (n in nodes) { val s = n.name.replace(".", ""); if (Regex("^(ear1|earA1|hairroot00[123]|hair0)", RegexOption.IGNORE_CASE).containsMatchIn(s)) springs += Spring(n, if (s.startsWith("ear", true)) 1f else .6f) }
+        aim()
         move(emptyMap())
+    }
+
+    private fun aim() {
+        fun gather(name: String): Pair<FloatArray, FloatArray> { // over all pieces, because pupils are often one of their own
+            val hits = morphs.indices.mapNotNull { i -> morphs[i][name]?.let { i to it } }
+            return hits.flatMap { (i, s) -> s.at.flatMap { q -> List(3) { parts[i].pos[q * 3 + it] } } }.toFloatArray() to hits.flatMap { it.second.d.asList() }.toFloatArray()
+        }
+        for (s in arrayOf("Left", "Right")) {
+            val (p, d) = gather("eyeBlink$s"); val far = FloatArray(d.size / 3) { abs(d[it * 3]) + abs(d[it * 3 + 1]) + abs(d[it * 3 + 2]) }; val top = far.maxOrNull() ?: continue
+            val xs = far.indices.filter { far[it] > .5f * top }.map { p[it * 3] }; val half = (xs.max() - xs.min()) / 2
+            for (n in arrayOf("eyeLookIn$s", "eyeLookOut$s")) { val (q, e) = gather(n); val a = Aim.of(q, e, half) ?: continue; aims[n] = a
+                morphs.forEachIndexed { i, m -> m[n]?.let { it.share = a.shares(parts[i].pos, it.at, it.d) } } }
+        }
+        val most = aims.values.minOfOrNull { it.most } ?: return; for (a in aims.values) a.most = most // otherwise the eyes would part at the end of their way
     }
 
     /** What the file is made of, as text: pieces with their size, then shapes with how far they move something and in which pieces. */
@@ -645,7 +760,7 @@ class Avatar(file: ByteArray) {
         val (move, still) = far.entries.partition { it.key in where }
         return listOfNotNull("Pieces: ${parts.size}", *pieces.toTypedArray(), left.joinToString(", ").ifEmpty { null }?.let { "Not shown, no bones: $it" },
             "Shapes, cm (pieces): " + move.joinToString(", ") { "${it.key} ${cm(it.value)} (${where.getValue(it.key).joinToString("+")})" },
-            still.joinToString(", ") { it.key }.ifEmpty { null }?.let { "Shapes that move nothing: $it" }).joinToString("\n")
+            "Eyes turn sideways: ${gaze()}", still.joinToString(", ") { it.key }.ifEmpty { null }?.let { "Shapes that move nothing: $it" }).joinToString("\n")
     }
 
     private fun pose() {
@@ -687,7 +802,9 @@ class Avatar(file: ByteArray) {
             val q = p.moved; p.pos.copyInto(q)
             for ((name, s) in morphs[pi]) {
                 val w = v[name] ?: wear.shapes[name] ?: continue; if (w < .002f) continue
-                for (i in s.at.indices) { val o = s.at[i] * 3; q[o] += s.d[i * 3] * w; q[o + 1] += s.d[i * 3 + 1] * w; q[o + 2] += s.d[i * 3 + 2] * w }
+                val aim = aims[name]; val share = s.share; if (aim != null && share != null) { aim.turn(w * Aim.FULL, p.pos, s.at, s.d, share, q); continue }
+                val w1 = if (name.startsWith("eyeLook")) min(1f, w) else w
+                for (i in s.at.indices) { val o = s.at[i] * 3; q[o] += s.d[i * 3] * w1; q[o + 1] += s.d[i * 3 + 1] * w1; q[o + 2] += s.d[i * 3 + 2] * w1 }
             }
             val l = p.line; val n = p.nor
             for (i in 0 until p.count) {
