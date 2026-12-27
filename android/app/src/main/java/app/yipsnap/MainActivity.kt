@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("app", MODE_PRIVATE)
-        readList(); moveRoomLight(); readSliders()
+        readList(); moveRoomLight(); moveEyeTurn(); readSliders()
         if (prefs.getInt("sound", 2) == 1) prefs.edit().remove("sound").apply() // that choice was too quiet and is gone
         Face.calm = scores("calm"); Face.most = scores("most") ?: emptyMap()
         Face.learn = prefs.getBoolean("learn", true); prefs.getString("habits", null)?.let { Face.habits.read(it) }
@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         if (demo && f.head == null) { // moves the head by itself, for testing without a face
             val t = SystemClock.elapsedRealtime() / 1000f
             f.head = M4.move(M4.mul(M4.rotY(.3f * sin(t)), M4.rotZ(.12f * sin(t * 1.3f))), 0f, -3f, -60f)
-            val look = .05f + .3f * kotlin.math.abs(sin(t)) / Aim.FULL; val left = sin(t) < 0 // the eyes stay on the camera
+            val look = .05f + .3f * kotlin.math.abs(sin(t)) / Aim.FULL / Aim.REAL; val left = sin(t) < 0 // the eyes stay on the camera
             f.raw = mapOf("jawOpen" to .35f + .3f * sin(t * 3), "mouthSmileLeft" to .6f, "mouthSmileRight" to .6f, (if (left) "eyeLookOutLeft" else "eyeLookInLeft") to look, (if (left) "eyeLookInRight" else "eyeLookOutRight") to look)
         }
         newest = f.taken; newestFront = f.mirror
@@ -180,7 +180,7 @@ class MainActivity : ComponentActivity() {
 
     private val panels = linkedMapOf(
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
-        "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint", "x-gaze"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
+        "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint", "x-turn"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
         "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
         "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList(), "Shape" to emptyList()),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
@@ -404,6 +404,16 @@ class MainActivity : ComponentActivity() {
                 for ((i, t) in listOf("Off", "Simple", "Dynamic").withIndex()) addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; maxLines = 1; isFocusable = true; isSelected = i == on; contentDescription = "${s.name}: $t"; asButton()
                     if (i == on) setTextColor(Style.dark) else shadowed(); background = Style.box(if (i == on) Style.accent else Color.TRANSPARENT, dp(19).toFloat())
                     setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = i.toFloat(); keep(s); fill() } }, LinearLayout.LayoutParams(0, -1, 1f)) }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) }) }
+    }
+    /** In 0.34 and 0.35 Eye turn was called x-gaze and needed about 150 to look right; that is 100 now. */
+    private fun moveEyeTurn() {
+        val turn = Settings.find("x-turn")
+        prefs.edit().apply {
+            for (id in avatars.map { it.id } + "") {
+                val old = key(turn, id).removeSuffix("x-turn") + "x-gaze"
+                if (prefs.contains(old)) { putFloat(key(turn, id), Math.round(prefs.getFloat(old, 150f) / Aim.REAL).toFloat()); remove(old) }
+            }
+        }.apply()
     }
     /** Up to 0.22 there was a switch for dynamic lighting, and "Match room" at 0 meant no room light. Runs once. */
     private fun moveRoomLight() {

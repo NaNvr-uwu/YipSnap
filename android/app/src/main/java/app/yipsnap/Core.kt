@@ -103,7 +103,7 @@ object Settings {
         // Each is also a ceiling: at 60 an expression never goes past 60% of what the avatar can do.
         FINE to listOf(
             Slider("x-raise", "Brows up", 0f, 150f, 100f), Slider("x-lower", "Brows down", 0f, 150f, 100f), Slider("x-blink", "Blink", 50f, 150f, 100f),
-            Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-gaze", "Eye turn", 0f, 200f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
+            Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-turn", "Eye turn", 0f, 200f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
             Slider("x-smile", "Smile", 0f, 150f, 100f), Slider("x-frown", "Frown", 0f, 150f, 100f), Slider("x-pucker", "Pucker", 0f, 150f, 80f),
             Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f),
             Slider("x-angry", "Angry mood", 0f, 150f, 100f), Slider("x-sad", "Sad mood", 0f, 150f, 100f)),
@@ -361,7 +361,7 @@ object Face {
     /** Sideways the scores grow evenly with the angle of the eye, up to about 30 degrees, so they are taken as they come: 1 stands for Aim.FULL, and the avatar knows how far that is for its own eyes.
      *  Up and down they do not, so there they stay a share of what the avatar can do. */
     private fun gaze(raw: Map<String, Float>, v: HashMap<String, Float>) {
-        val k = Settings["x-gaze"] / 100
+        val k = Settings["x-turn"] / 100 * Aim.REAL // so 100 fits a real face
         for (s in arrayOf("Left", "Right")) {
             for (n in arrayOf("eyeLookIn$s", "eyeLookOut$s")) raw[n]?.let { v[n] = max(0f, it - .05f) * k }
             for (n in arrayOf("eyeLookUp$s", "eyeLookDown$s")) v[n]?.let { v[n] = min(1f, it * k) }
@@ -568,6 +568,8 @@ class Aim private constructor(/** The angle of the shape as it is, in radians. *
     companion object {
         /** The angle that a tracker score of 1 stands for; measured with drawn faces whose eyes were turned by known angles. */
         const val FULL = 36 * PI.toFloat() / 180
+        /** On a real face the scores are lower than on the drawn ones; found by trying on the phone, with two avatars. */
+        const val REAL = 1.5f
 
         /** `points` are the places of the moved points and `d` how the shape moves them, `half` is half the width of the eye's opening. Null if the shape seems not to move the iris; then it stays an ordinary shape. */
         fun of(points: FloatArray, d: FloatArray, half: Float): Aim? {

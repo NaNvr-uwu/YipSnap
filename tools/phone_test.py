@@ -792,7 +792,7 @@ def test14():
     keep(row, '14g-off-simple-dynamic')
     need(dynamic > simple + 40, f'the avatar hardly took on the light of the lamps ({simple:.0f} with Simple, {dynamic:.0f} with Dynamic)', 'with Dynamic the avatar is pink on the left and blue on the right')
     need(apart > 4, f'Off looks the same as Simple ({apart:.1f} apart)', 'Off shows other colours than Simple')
-    for old, says in (({'dynamic': '1.0', 'match': '60.0'}, 'Each side takes on the light it gets'), ({'match': '0.0'}, "The avatar's own colours")):
+    for old, says in (({'dynamic': '1.0', 'match': '60.0', 'x-gaze': '165.0'}, 'Each side takes on the light it gets'), ({'match': '0.0'}, "The avatar's own colours")):
         doing(f'updating from 0.22 with {" and ".join(f"{k} {v}" for k, v in old.items())}')
         settings_from_022(old)
         start(demo=True)
@@ -801,6 +801,11 @@ def test14():
         nodes = wait_for(says, 'Strength', 'Close')
         want = '60' if 'dynamic' in old else '90'  # Match room at 0 is now Off, so Strength starts at its normal place again
         need(look(want, nodes), f'Strength is not {want} after the update', f'the old settings became "{says}", Strength {want}')
+        if 'x-gaze' in old:  # Eye turn of 0.34 and 0.35, on another scale
+            tap('Face', home); tap('Eyes', wait_for('Eyes', 'Close')); wait_for('Blink', 'Close')
+            a, b, c, d = look('Squint', screen(), 'SeekBar')['box']; shell(f'input swipe {a + (c - a) // 5} {(b + d) // 2} {a + (c - a) // 5} {(b + d) // 2 - 260} 500'); time.sleep(2)
+            box = look('Eye turn, exact number', screen())
+            need(box and box['text'] == '110', f'Eye turn 165 became {box and box["text"]} instead of 110', 'Eye turn 165 became 110')
     picture('14h-after-the-update')
     tap('Room light: Simple', nodes)
     wait_for('One colour and brightness for the whole head')
