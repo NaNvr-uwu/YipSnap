@@ -1282,7 +1282,7 @@ class MainActivity : ComponentActivity() {
     private fun newSkin() {
         val c = closet(); val from = c.skin(worn().skin)
         fun make(name: String, pictures: Map<String, String>, bare: Boolean, text: String) { val s = Skin(java.lang.Long.toString(System.currentTimeMillis(), 36), c.freeSkinName(name), pictures, bare); c.skins += s; keepCloset(active); put(worn().copy(skin = s.id)); say(text, 2600) }
-        choices("New skin", "Empty" to { make("Skin", emptyMap(), true, "Every part is grey now. Tap a slot to fill it.") }, "Copy of ${from.name}" to { make("${from.name.take(19)} copy", from.pictures, from.bare, "Copy made. ${from.name} stays as it is.") })
+        choices("New skin", "Empty" to { make("Skin", emptyMap(), true, "Every part is grey now. Tap a slot to fill it.") }, "Copy of ${from.name}" to { make("Copy", from.pictures, from.bare, "Copy made. ${from.name} stays as it is.") })
     }
     /** Asks the phone for the texture of one slot. */
     private fun askSlot(skin: String, at: String) = browse {

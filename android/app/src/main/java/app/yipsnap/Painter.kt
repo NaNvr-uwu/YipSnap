@@ -162,7 +162,7 @@ class Painter {
             if (k == Slots.GLOW) m.lit = if (chosen == null) m.part.glowColour else WHITE
             when { !chosen.isNullOrEmpty() -> "$k $chosen"; chosen == null && !wear.bare && own >= 0 -> "$k #$own"; k == Slots.COLOUR -> "$k #-1"; else -> "" } } }
         for (k in pictures.keys - need.values.flatten().toSet()) G.glDeleteTextures(1, intArrayOf(pictures.remove(k)!!), 0)
-        for ((m, keys) in need) keys.forEachIndexed { i, k -> m.textures[i] = if (k.isEmpty()) 0 else pictures.getOrPut(k) { val kind = Slots.all[i]; val from = k.substring(kind.length + 1); load(kind, a.images.getOrNull(m.part.image(kind)), if (from.startsWith("#")) null else from) } }
+        for ((m, keys) in need) keys.forEachIndexed { i, k -> m.textures[i] = if (k.isEmpty()) 0 else pictures.getOrPut(k) { val kind = Slots.all[i]; val from = k.substring(kind.length + 1); load(kind, if (from == "#-1") null else a.images.getOrNull(m.part.image(kind)), if (from.startsWith("#")) null else from) } }
     }
     private fun load(kind: String, image: ByteArray?, file: String?): Int {
         val most = Slots.most(kind)
