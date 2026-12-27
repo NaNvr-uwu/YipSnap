@@ -540,11 +540,12 @@ class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> 
 
 /** How one of the avatar's shapes for looking sideways turns the eye, found out from the way its points move. Avatars differ a lot here: one turns its eyes by 10 degrees at most, another by 40.
  *  Real eyeballs turn around a middle, so they can be turned further than the shape goes without bulging. Flat eyes only slide, and so does this. */
-class Aim private constructor(/** The angle of the shape as it is, in radians. */ val full: Float, /** As far as it may go, so that the iris does not end up under the lid. */ var most: Float, private val middle: FloatArray?, private val axis: FloatArray) {
+class Aim private constructor(/** The angle of the shape as it is, in radians. */ val full: Float, /** As far as it may go, so that the iris does not end up under the lid. */ var most: Float, private val middle: FloatArray?, private val axis: FloatArray,
+    /** The angle around the middle. Differs from `full` where the middle lies far behind the eye. */ private val way: Float = full) {
     /** How much of the turn each point takes part in; below 0 for points that move in another way, such as lids. */
     fun shares(pos: FloatArray, at: IntArray, d: FloatArray): FloatArray {
         val c = middle ?: return FloatArray(at.size) { -1f }
-        val m = matrix(full)
+        val m = matrix(way)
         return FloatArray(at.size) { i ->
             val e = by(m, pos, at[i] * 3, c); var de = 0f; var ee = 0f; var dd = 0f
             for (k in 0..2) { val x = d[i * 3 + k]; de += x * e[k]; ee += e[k] * e[k]; dd += x * x }
@@ -554,7 +555,7 @@ class Aim private constructor(/** The angle of the shape as it is, in radians. *
     }
     /** Moves the points in `q` as looking this far to the side does. */
     fun turn(angle: Float, pos: FloatArray, at: IntArray, d: FloatArray, share: FloatArray, q: FloatArray) {
-        val a = min(angle, most); val w = a / full; val c = middle; val m = if (c != null) matrix(a) else null; val rest = if (c != null) min(1f, w) else w
+        val a = min(angle, most); val w = a / full; val c = middle; val m = if (c != null) matrix(w * way) else null; val rest = if (c != null) min(1f, w) else w
         for (i in at.indices) { val o = at[i] * 3; val s = share[i]
             if (m != null && s > 0) {
                 val x = pos[o] - c!![0]; val y = pos[o + 1] - c[1]; val z = pos[o + 2] - c[2]
@@ -575,11 +576,15 @@ class Aim private constructor(/** The angle of the shape as it is, in radians. *
             val far = FloatArray(n) { long(it) }; val top = far.max(); if (top <= 0) return null
             turning(points, d, far, top, half)?.let { return it }
             var side = 0f; var count = 0; for (i in 0 until n) if (far[i] > .6f * top) { side += d[i * 3]; count++ }
-            val slide = abs(side / count); if (slide < .12f * half) return null
-            val full = asin(min(.95f, slide / (.8f * half)))
-            return Aim(full, full * (ROOM * half / slide).coerceIn(1f, 2.5f), null, floatArrayOf(0f, 1f, 0f))
+            return slid(abs(side / count), half, null, floatArrayOf(0f, 1f, 0f), 0f)
         }
-        private const val ROOM = .55f // how far the middle of the iris may go, as a share of half the opening
+        /** An iris that slides this far looks as if an eyeball that fits the opening had turned by this angle. */
+        private fun slid(slide: Float, half: Float, middle: FloatArray?, axis: FloatArray, way: Float): Aim? {
+            if (slide < .12f * half) return null
+            val full = asin(min(.95f, slide / (.8f * half)))
+            return Aim(full, full * (ROOM * half / slide).coerceIn(1f, 2.5f), middle, axis, way)
+        }
+        private const val ROOM = .75f // how far the middle of the iris may go, as a share of half the opening
 
         /** Looks for one turn around one middle that explains most of the movement. The lids often move along; they are sorted out step by step. */
         private fun turning(p: FloatArray, d: FloatArray, far: FloatArray, top: Float, half: Float): Aim? {
@@ -605,8 +610,9 @@ class Aim private constructor(/** The angle of the shape as it is, in radians. *
             val middle = FloatArray(3) { k -> mid[k] + half * (cross(x, doubleArrayOf(x[3], x[4], x[5]), k) / (size * size)).toFloat() }
             val sure = Aim(full, full, middle, axis); val share = sure.shares(p, IntArray(n) { it }, d); var turned = 0f; var all = 0f; var front = 0f
             for (i in 0 until n) { all += far[i]; if (share[i] > 0) { turned += far[i]; if (share[i] > .5f) front = max(front, middle[2] - p[i * 3 + 2]) } } // the head looks along -Z
-            if (turned < .4f * all || front <= 0 || front > 4 * half) return null
-            return Aim(full, max(full, asin(min(.65f, ROOM * half / front))), middle, axis)
+            if (turned < .4f * all || front <= 0) return null
+            if (front > 2 * half) return slid(2 * front * sin(full / 2), half, middle, axis, full) // so far behind the eye that the iris really slides over a curved face
+            return Aim(full, max(full, asin(min(.7f, ROOM * half / front))), middle, axis)
         }
         private fun cross(a: DoubleArray, b: DoubleArray, k: Int) = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3]
         private fun solve(a: Array<DoubleArray>): DoubleArray? {
